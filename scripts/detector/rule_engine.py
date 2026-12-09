@@ -12,8 +12,11 @@
 #    - Called by txn_consumer.py, not useable directly.
 """
 
-import yaml
+from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
+
+import yaml
 
 def load_config(path: Path) -> dict:
     """Loads yaml files specificly."""
@@ -52,6 +55,12 @@ mule_fan_in_min_count = scenario_types["mule_fan_in"]["min_count"]
 mule_fan_in_min_distinct_counterparties = scenario_types["mule_fan_in"]["min_distinct_counterparties"]
 mule_fan_in_min_total_amount = scenario_types["mule_fan_in"]["min_total_amount"]
 
+# Dormant activation
+dormant_activation = scenario_types["dormant_activation"]
+dormant_activation_min_amount = Decimal(str(dormant_activation["min_amount"]))
+dormant_activation_max_amount = Decimal(str(dormant_activation["max_amount"]))
+dormant_activation_min_total = Decimal(str(dormant_activation["min_total_amount"]))
+
 ## QUALIFYING TRANSACTIONS
 # A transaction qualifies for a rule when the rule counts it in its window.
 # The consumer raises an alert only when the incoming transaction itself qualifies,
@@ -73,6 +82,13 @@ def qualifies_mule_fan_in(transaction):
     return (
         transaction.txn_type.value == scenario_types["mule_fan_in"]["forced_txn_type"]
         and mule_fan_in_limit_min <= transaction.amount <= mule_fan_in_limit_max
+    )
+
+def qualifies_dormant_activation(transaction):
+    """Outgoing transfer in the dormant activation amount range."""
+    return (
+        transaction.txn_type.value == dormant_activation["forced_txn_type"]
+        and dormant_activation_min_amount <= transaction.amount <= dormant_activation_max_amount
     )
 
 def check_structuring(window_state, account_id):
@@ -151,5 +167,42 @@ def summarize_mule_fan_in(transactions):
             "min_count": mule_fan_in_min_count,
             "min_distinct_counterparties": mule_fan_in_min_distinct_counterparties,
             "min_total_amount": mule_fan_in_min_total_amount,
+        },
+    }
+
+
+def check_dormant_activation(account_history, account_id):
+    """Check outgoing transfers after an inactivity gap."""
+    reactivation = account_history.reactivation(account_id)
+    if reactivation is None:
+        return False, []
+
+    filtered_transactions = [
+        transaction
+        for transaction in reactivation.transactions
+        if qualifies_dormant_activation(transaction)
+    ]
+    total_amount = sum((transaction.amount for transaction in filtered_transactions), start=0)
+    is_triggered = (
+        len(filtered_transactions) >= dormant_activation["min_count"]
+        and total_amount >= dormant_activation_min_total
+    )
+    return is_triggered, filtered_transactions
+
+
+def summarize_dormant_activation(account_history, account_id, transactions):
+    """Build a JSON-serializable summary of a triggered reactivation."""
+    reactivation = account_history.reactivation(account_id)
+    return {
+        "qualifying_transaction_count": len(transactions),
+        "total_amount": str(sum((transaction.amount for transaction in transactions), start=0)),
+        "previous_activity_time": reactivation.previous_activity_time.isoformat(),
+        "reactivation_start": reactivation.start_time.isoformat(),
+        "dormant_days": reactivation.gap / timedelta(days=1),
+        "window_start": min(transaction.event_time for transaction in transactions).isoformat(),
+        "window_end": max(transaction.event_time for transaction in transactions).isoformat(),
+        "thresholds": {
+            key: dormant_activation[key]
+            for key in ("min_dormant_days", "min_amount", "max_amount", "min_count", "min_total_amount")
         },
     }

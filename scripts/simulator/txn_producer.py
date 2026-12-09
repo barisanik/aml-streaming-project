@@ -28,6 +28,7 @@ from faker import Faker
 import uuid
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import time
 
 import numpy as np
@@ -55,7 +56,9 @@ PROFILES_PATH = Path(__file__).resolve().parent.parent / "simulator" / "profiles
 SHARED_DIR = PROJECT_ROOT / "shared"
 
 sys.path.insert(0, str(SHARED_DIR))
-from schemas import Channel, Transaction, TxnType
+from schemas import Channel, ScenarioType, Transaction, TxnType
+
+DORMANT_ACTIVATION = ScenarioType.DORMANT_ACTIVATION.value
 
 # Logging parameters
 logging.basicConfig(
@@ -79,11 +82,34 @@ def load_profiles(path: Path) -> dict:
         json_file = json.load(f)
         return json_file
 
+def build_dormant_pool(profiles, min_dormant_days):
+    """Return inactivity gaps keyed by account, relative to the newest profile activity."""
+    activity_times = {}
+    for profile in profiles:
+        if profile.get("last_activity_at"):
+            event_time = datetime.fromisoformat(profile["last_activity_at"])
+            if event_time.tzinfo is None:
+                event_time = event_time.replace(tzinfo=timezone.utc)
+            activity_times[profile["account_id"]] = event_time
+    if not activity_times:
+        return {}
+
+    reference_time = max(activity_times.values())
+    min_gap = timedelta(days=min_dormant_days)
+    return {
+        account_id: reference_time - event_time
+        for account_id, event_time in activity_times.items()
+        if reference_time - event_time > min_gap
+    }
+
 ## CONFIGS
 config = load_config(CONFIG_PATH)
 scenario = load_config(SCN_CONFIG_PATH)
 max_active_scenarios = scenario["max_active_scenarios"]
 profiles = load_profiles(PROFILES_PATH)
+dormant_pool = build_dormant_pool(
+    profiles, scenario["scenario_types"][DORMANT_ACTIVATION]["min_dormant_days"]
+)
 
 ## SEED
 # Set seed for reproducability.
@@ -154,6 +180,10 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
     """Create scenario with details using random function and scenario config."""
     scenario_id = str(uuid.uuid4())
     series_length = random.randint(scenario_type["series_length"]["min"],scenario_type["series_length"]["max"])
+    scenario_name = scenario_type["name"]
+    if scenario_name == DORMANT_ACTIVATION and series_length < scenario_type["min_count"]:
+        raise ValueError("Dormant activation series_length must be at least min_count")
+
     gap_min = scenario_type["inter_transaction_gap_minutes"]["min"]
     gap_max = scenario_type["inter_transaction_gap_minutes"]["max"]
     window_hours = scenario_type["window_hours"]
@@ -171,12 +201,12 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
     due_times.pop(0)    # Remove first due time to avoid duplicate first time transaction.
 
     # Keep all due dates in window limit
-    if due_times[-1] > window_limit:
+    if due_times and due_times[-1] > window_limit:
         due_times[-1] = window_limit
 
     mule_counterparty_ids = []
     mule_amounts = []
-    if scenario_type["name"] == "mule_fan_in":
+    if scenario_name == "mule_fan_in":
         # account_id is the receiving mule account.
         # Each counterparty is a distinct source account sending a transfer_in to that same account.
         source_account_ids = [
@@ -223,7 +253,7 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
         "current_sim_time":     current_sim_time,
         "account_id":           customer_profile["account_id"],
         "scenario_length":      series_length,
-        "scenario_type":        scenario_type["name"],
+        "scenario_type":        scenario_name,
         "forced_txn_type":      forced_txn_type,
         "rules":                scenario_type,
         "due_times":            due_times,
@@ -231,6 +261,21 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
         "mule_counterparty_ids": mule_counterparty_ids,
         "mule_amounts":         mule_amounts,
     }
+    if scenario_name == DORMANT_ACTIVATION:
+        amount_floor = max(
+            Decimal(str(scenario_type["min_amount"])),
+            Decimal(str(scenario_type["min_total_amount"])) / series_length,
+        )
+        # Round the lower bound up so the total still meets the threshold at cent precision.
+        min_cents = int((amount_floor * 100).to_integral_value(rounding=ROUND_CEILING))
+        max_amount = Decimal(str(scenario_type["max_amount"]))
+        max_cents = int((max_amount * 100).to_integral_value(rounding=ROUND_FLOOR))
+        if min_cents > max_cents:
+            raise ValueError("Dormant activation amount bounds cannot meet min_total_amount")
+        scenario_data["dormant_amounts"] = [
+            Decimal(random.randint(min_cents, max_cents)).scaleb(-2)
+            for _ in range(series_length)
+        ]
     
     logging.warning(f"NEW SCENARIO: {scenario_id}")
     
@@ -256,19 +301,22 @@ def get_forced_values(scenario_details):
         amount = random.uniform(rules["min_amount"], rules["max_amount"])
     elif scenario_type_name == "mule_fan_in":
         amount = scenario_details["mule_amounts"][scenario_details["event_index"]]
+    elif scenario_type_name == DORMANT_ACTIVATION:
+        amount = scenario_details["dormant_amounts"][scenario_details["event_index"]]
     else:
         amount = None
 
     return rules["forced_txn_type"], amount
 
-def create_transaction_event(current_sim_time, customer_profile, is_poisoned, scenario_details, conn):
+def create_transaction_event(current_sim_time, customer_profile, is_poisoned, scenario_details, conn, *, event_time=None):
     """Create transaction event with details. Logs every event and save scenario related transactions to public.answer_key table."""
 
     # Get customer details
     transaction_id = uuid.uuid4()
     topic = config["topics"]["transactions_topic"]
     account_id = customer_profile['account_id']
-    event_time = current_sim_time
+    if event_time is None:
+        event_time = current_sim_time
     produced_at = datetime.now(timezone.utc)
     merchant_category = random.choice(customer_profile["preferred_merchant_categories"])
     city = customer_profile["home_city"]
@@ -279,7 +327,7 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
     
     # Channel: Sets a random channel according to time band (morning, afternoon, evening and night). Every time band has different probability distribution for each channel.
     channel_order = [c.value for c in Channel]
-    time_band = get_time_band(current_sim_time)
+    time_band = get_time_band(event_time)
     time_band_probabilities = [config["channel"][time_band][c] for c in channel_order]
     channel = random.choices(channel_order, weights=time_band_probabilities)[0]
 
@@ -329,7 +377,7 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
         counterpart_id = scenario_details["mule_counterparty_ids"][
             scenario_details["event_index"]
         ]
-    elif txn_type in (TxnType.TRANSFER_IN.value, TxnType.TRANSFER_OUT.value):
+    elif txn_type in (TxnType.TRANSFER_IN.value, TxnType.TRANSFER_OUT.value) and len(profiles) > 1:
         counterpart_id = str(random.choice(profiles)["account_id"])
         while counterpart_id == account_id:
             counterpart_id = str(random.choice(profiles)["account_id"])
@@ -369,7 +417,7 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
     )
     producer.poll(0)                                # process delivery callbacks without blocking
 
-    if is_poisoned and scenario_details["scenario_type"] == "mule_fan_in":
+    if is_poisoned and scenario_details["scenario_type"] in ("mule_fan_in", DORMANT_ACTIVATION):
         scenario_details["event_index"] += 1
 
     # Logging transaction
@@ -408,26 +456,50 @@ def create_producer(bootstrap_servers):
         "bootstrap.servers": bootstrap_servers,
     })
 
+def select_scenario(active_scenarios):
+    """Select a scenario type and an eligible account that is free to start it."""
+    active_account_ids = {details["account_id"] for details in active_scenarios}
+    normal_candidates = []
+    dormant_candidates = []
+    for profile in profiles:
+        account_id = profile["account_id"]
+        if account_id not in active_account_ids:
+            candidates = dormant_candidates if account_id in dormant_pool else normal_candidates
+            candidates.append(profile)
+
+    scenario_choices = {
+        name: dormant_candidates if name == DORMANT_ACTIVATION else normal_candidates
+        for name in scenario["scenario_types"]
+    }
+    available_types = [name for name, candidates in scenario_choices.items() if candidates]
+    if not available_types:
+        return None, None
+
+    name = random.choice(available_types)
+    return random.choice(scenario_choices[name]), scenario["scenario_types"][name]
+
+
 def produce_next_transaction(current_sim_time, active_scenarios, completed_scenarios, conn, allow_new_scenarios=True) -> None:
-    """Produces one transaction: the next due scenario transaction if there is one, otherwise a normal transaction
-    that may start a new scenario when allow_new_scenarios is True."""
+    """Emit a due series event, start a scenario, or emit a normal transaction."""
     due_scenario = get_due_scenario(active_scenarios, current_sim_time)
 
     if due_scenario is not None:    # If there is an active scenario going on with oncoming due date
         # Create next transaction in scenario
         trx_user = next(p for p in profiles if p["account_id"] == due_scenario["account_id"])   # Find scenario user
-        due_scenario["due_times"].pop(0)  # Remove consumed due time from the queue.
-
-        create_transaction_event(current_sim_time, trx_user, is_poisoned=True, scenario_details=due_scenario, conn=conn)
+        due_time = due_scenario["due_times"].pop(0)
+        is_dormant = due_scenario["scenario_type"] == DORMANT_ACTIVATION
+        # Keep the series in its simulated reactivation window even if production runs late.
+        event_time = due_time if is_dormant else current_sim_time
+        create_transaction_event(event_time, trx_user, is_poisoned=True, scenario_details=due_scenario, conn=conn)
 
         # Checks if scenario is over or not. If it is, removes from active_scenarios list and append it into completed_scenarios.
         if not due_scenario["due_times"]:
             active_scenarios.remove(due_scenario)
             completed_scenarios.append(due_scenario)
+            if is_dormant:
+                dormant_pool.pop(trx_user["account_id"])
             logging.warning(f"SCENARIO COMPLETED: {due_scenario}")
         return
-
-    trx_user = random.choice(profiles)
 
     # Allows maximum max_active_scenarios active scenario at the same time.
     if len(active_scenarios) >= max_active_scenarios:
@@ -439,23 +511,34 @@ def produce_next_transaction(current_sim_time, active_scenarios, completed_scena
 
     trigger_probability = allow_new_scenarios and random.choices([True,False],weights=[trigger_possibility_true, trigger_possibility_false])[0]
 
-    scenario_details = None
-    # If ml/fraud scenario creation triggered
-    if (trigger_probability):
-        scenario_type_names = list(scenario["scenario_types"].keys())
-        scenario_type_name = random.choice(scenario_type_names)         # Randomly pick ml/fraud scenario
+    if trigger_probability:
+        trx_user, scenario_type = select_scenario(active_scenarios)
+        if scenario_type is not None:
+            scenario_details = create_scenario(current_sim_time, trx_user, scenario_type)
+            if scenario_type["name"] == DORMANT_ACTIVATION:
+                gap = max(
+                    timedelta(days=scenario_type["min_dormant_days"] + 1),
+                    dormant_pool[trx_user["account_id"]],
+                )
+                create_transaction_event(
+                    current_sim_time, trx_user, is_poisoned=False, scenario_details=None,
+                    conn=conn, event_time=current_sim_time - gap,
+                )
+            create_transaction_event(current_sim_time, trx_user, is_poisoned=True, scenario_details=scenario_details, conn=conn)
+            active_scenarios.append(scenario_details)
+            return
 
-        scenario_type = scenario["scenario_types"][scenario_type_name]  # Get relevant config of selected scenario type
+    if not profiles:
+        return
 
-        # Check if randomly selected account is in an active scenario or not. If it is select another account.
-        active_account_ids = {s["account_id"] for s in active_scenarios}
-        while trx_user["account_id"] in active_account_ids:
-            trx_user = random.choice(profiles)
-
-        scenario_details = create_scenario(current_sim_time=current_sim_time, customer_profile=trx_user, scenario_type=scenario_type)
-        active_scenarios.append(scenario_details)
-
-    create_transaction_event(current_sim_time, trx_user, is_poisoned=trigger_probability, scenario_details=scenario_details, conn=conn)
+    trx_user = random.choice(profiles)
+    if trx_user["account_id"] in dormant_pool:
+        # Retry from the eligible list only when the initial draw lands on a dormant account.
+        normal_profiles = [profile for profile in profiles if profile["account_id"] not in dormant_pool]
+        if not normal_profiles:
+            return
+        trx_user = random.choice(normal_profiles)
+    create_transaction_event(current_sim_time, trx_user, is_poisoned=False, scenario_details=None, conn=conn)
 
 def advance_clock(current_sim_time):
     """Moves the simulated clock to the next arrival and sleeps the compressed real time."""

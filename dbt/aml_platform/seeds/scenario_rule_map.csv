@@ -3,4 +3,4 @@ structuring,R-001,structuring,true
 smurfing,R-002,smurfing,true
 mule_fan_in,R-003,mule_fan_in,true
 account_takeover,,profile_deviation,false
-dormant_activation,,profile_deviation,false
+dormant_activation,R-004,dormant_activation,true

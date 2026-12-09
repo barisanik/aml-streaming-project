@@ -5,7 +5,7 @@ End-to-end smoke test against the running Redpanda and PostgreSQL services.
 Flow:
  - Creates run-scoped topics (transactions, alerts, DLQ) so live topics and consumer groups are not touched.
  - Starts the real consume loop (txn_consumer.run) in a background thread.
- - Emits one structuring, one smurfing and one mule fan-in series with the real producer code
+ - Emits one series per configured rule with the real producer code, including a dormant account backfill
    (txn_producer.create_scenario / create_transaction_event), which also writes public.answer_key.
  - Adds noise: an out-of-scope card payment on the smurfing account, a normal account and one invalid payload.
  - Checks raw.transactions, raw.alerts, public.answer_key, ops.consumer_heartbeat, the alerts topic and the DLQ.
@@ -56,6 +56,7 @@ EXPECTED_RULE = {
     "structuring": txn_consumer.structuring_rule_id,
     "smurfing": txn_consumer.smurfing_rule_id,
     "mule_fan_in": txn_consumer.mule_fan_in_rule_id,
+    "dormant_activation": txn_consumer.dormant_activation_rule_id,
 }
 RUN_TIMEOUT_SECONDS = 90
 
@@ -137,8 +138,9 @@ def produce_raw(producer, key, value):
     producer.poll(0)
 
 def replay_rules_in_memory(payloads):
-    """Expected (transaction_id, rule_id) pairs: runs the produced payloads through WindowState and the rule functions."""
+    """Expected (transaction_id, rule_id) pairs from replaying the produced payloads."""
     window_state = WindowState(txn_consumer.window_config)
+    account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
     checks = (
         (txn_consumer.structuring_rule_id, txn_consumer.check_structuring, txn_consumer.qualifies_structuring),
         (txn_consumer.smurfing_rule_id, txn_consumer.check_smurfing, txn_consumer.qualifies_smurfing),
@@ -155,6 +157,12 @@ def replay_rules_in_memory(payloads):
         for rule_id, check, qualifies in checks:
             if qualifies(transaction) and check(window_state, transaction.account_id)[0]:
                 expected.add((transaction.transaction_id, rule_id))
+        account_history.record(transaction)
+        if (
+            txn_consumer.qualifies_dormant_activation(transaction)
+            and txn_consumer.check_dormant_activation(account_history, transaction.account_id)[0]
+        ):
+            expected.add((transaction.transaction_id, txn_consumer.dormant_activation_rule_id))
     return expected
 
 
@@ -180,6 +188,7 @@ def start_consumer(group_id, done):
         try:
             txn_consumer.run(
                 consumer, dlq_producer, alert_producer, conn, WindowState(txn_consumer.window_config),
+                txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
                 group_id, TOPICS["transactions"], TOPICS["alerts"], TOPICS["dlq"], should_stop=should_stop,
             )
         finally:
@@ -250,14 +259,16 @@ def smoke_topics():
 def smoke_run(smoke_topics):
     random.seed(42)
     np.random.seed(42)
-    profiles = random.sample(txn_producer.profiles, 4)
-    structuring_profile, smurfing_profile, mule_profile, normal_profile = profiles
+    normal_profiles = [p for p in txn_producer.profiles if p["account_id"] not in txn_producer.dormant_pool]
+    structuring_profile, smurfing_profile, mule_profile, normal_profile = random.sample(normal_profiles, 4)
+    dormant_profile = next(p for p in txn_producer.profiles if p["account_id"] in txn_producer.dormant_pool)
 
     producer_conn = connect_as_producer()
     superuser_conn = connect_as_superuser()
     recorder = RecordingProducer(txn_producer.create_producer(BOOTSTRAP_SERVERS))
     scenarios = {}
     noise_ids = []
+    backfill_ids = []
 
     try:
         with patch.object(txn_consumer, "heartbeat_interval_seconds", 1):
@@ -278,6 +289,17 @@ def smoke_run(smoke_topics):
                 scenarios["structuring"] = emit_scenario("structuring", structuring_profile, SIM_START, producer_conn)
                 scenarios["smurfing"] = emit_scenario("smurfing", smurfing_profile, SIM_START, producer_conn)
                 scenarios["mule_fan_in"] = emit_scenario("mule_fan_in", mule_profile, SIM_START, producer_conn)
+                dormant_rules = txn_producer.scenario["scenario_types"]["dormant_activation"]
+                gap = max(
+                    timedelta(days=dormant_rules["min_dormant_days"] + 1),
+                    txn_producer.dormant_pool[dormant_profile["account_id"]],
+                )
+                backfill = txn_producer.create_transaction_event(
+                    SIM_START, dormant_profile, is_poisoned=False, scenario_details=None,
+                    conn=producer_conn, event_time=SIM_START - gap,
+                )
+                backfill_ids.append(backfill["transaction_id"])
+                scenarios["dormant_activation"] = emit_scenario("dormant_activation", dormant_profile, SIM_START, producer_conn)
 
                 noise = [
                     # Small but not transfer_out: must not count towards smurfing.
@@ -291,7 +313,7 @@ def smoke_run(smoke_topics):
                 recorder.flush()
 
             injected_ids = [tid for s in scenarios.values() for tid in s["transaction_ids"]]
-            all_ids = injected_ids + noise_ids
+            all_ids = injected_ids + noise_ids + backfill_ids
             expected_alerts = replay_rules_in_memory(recorder.values)
             state.update(transaction_ids=all_ids, expected_alerts=len(expected_alerts), expected_transactions=len(all_ids))
 
@@ -325,7 +347,7 @@ def smoke_run(smoke_topics):
         verify_conn.close()
 
     finally:
-        ids = [tid for s in scenarios.values() for tid in s["transaction_ids"]] + noise_ids
+        ids = [tid for s in scenarios.values() for tid in s["transaction_ids"]] + noise_ids + backfill_ids
         cur = superuser_conn.cursor()
         cur.execute("DELETE FROM raw.alerts WHERE transaction_id = ANY(%s::uuid[])", (ids,))
         cur.execute("DELETE FROM raw.transactions WHERE transaction_id = ANY(%s::uuid[])", (ids,))
@@ -357,7 +379,7 @@ def test_live_alerts_match_in_memory_rule_replay(smoke_run):
     assert len(smoke_run["alerts"]) == len(live)
     assert live == smoke_run["expected_alerts"]
 
-@pytest.mark.parametrize("scenario_type", ["structuring", "smurfing", "mule_fan_in"])
+@pytest.mark.parametrize("scenario_type", EXPECTED_RULE)
 def test_each_scenario_triggers_only_its_expected_rule(smoke_run, scenario_type):
     scenario = smoke_run["scenarios"][scenario_type]
     rule_ids = [rule_id for _, transaction_id, _, rule_id, *_ in smoke_run["alerts"] if transaction_id in scenario["transaction_ids"]]

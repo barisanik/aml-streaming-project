@@ -16,9 +16,9 @@ Sistem işlemleri saniyeler içinde değerlendirir, şüpheli davranış kalıpl
 | Şema ve validasyon | `pydantic` | Tamamlandı |
 | Simülasyon | Python (`faker` ve `numpy`) | Tamamlandı |
 | Veri depolama | PostgreSQL | Tamamlandı |
-| Dönüşüm | dbt-postgres, incremental staging modelleri ve precision/recall modeli | Tamamlandı |
-| Durum yönetimi | Bellek içi sliding window ve Redis | Sliding window iki kural için tamamlandı, Redis planlandı |
-| İzleme | Grafana | Planlandı |
+| Dönüşüm | dbt-postgres, incremental staging modelleri, precision/recall modeli ve gold mart'lar (hesap risk skoru, günlük alert özeti, saatlik işlem hacmi) | Tamamlandı |
+| Durum yönetimi | Bellek içi sliding window ve Redis | Sliding window üç kural için tamamlandı |
+| İzleme | Grafana | Tamamlandı |
 | Bildirim | Slack/Discord webhook ve SMTP | Webhook tamamlandı, SMTP planlandı |
 | Test | pytest | Tamamlandı |
 | CI/CD | GitHub Actions | Tamamlandı |
@@ -41,7 +41,7 @@ Tespit mantığı bellek içinde, analitik hesaplamalar ise SQL katmanında çal
 
 ## Veri Kaynağı
 
-Platformdaki tüm veri sentetiktir, gerçek işlem verisi kullanılmaz. Üretilen müşteri profilleri hem işlem simülasyonunu hem de tespit tarafını besler. Structuring, smurfing ve mule fan-in senaryoları akışa enjekte edilir. Hesap ele geçirme ve uykuda kalan hesabın aniden aktifleşmesi sonraki kapsamdadır. Mule fan-in, tek bir hedef hesaba çok sayıda farklı kaynaktan gelen `transfer_in` işlemleri olarak üretilir. Enjekte edilen işlemlerin gerçek etiketleri ayrı `answer_key` tablosunda saklanır. Tespit sistemi bu etiketlere hiçbir şekilde erişemez, böylece sistemin başarısı gerçek ve önyargısız bir şekilde ölçülebilir.
+Platformdaki tüm veri sentetiktir, gerçek işlem verisi kullanılmaz. Üretilen müşteri profilleri hem işlem simülasyonunu hem de tespit tarafını besler. Structuring, smurfing, mule fan-in ve dormant activation (uzun süre sessiz kalan hesabın aniden büyük transferler yapması) senaryoları akışa enjekte edilir. Dormant activation için producer, hesaba 30+ simüle gün öncesine tarihli bir son aktivite işlemi (backfill) gönderir, kural ise yalnız stream'deki işlem geçmişine bakar. Hesap ele geçirme sonraki kapsamdadır. Mule fan-in, tek bir hedef hesaba çok sayıda farklı kaynaktan gelen `transfer_in` işlemleri olarak üretilir. Enjekte edilen işlemlerin gerçek etiketleri ayrı `answer_key` tablosunda saklanır. Tespit sistemi bu etiketlere hiçbir şekilde erişemez, böylece sistemin başarısı gerçek ve önyargısız bir şekilde ölçülebilir.
 
 ## Varlık İlişki Diyagramı
 
@@ -134,7 +134,8 @@ python scripts/postgres/exec_02_grafana_access.py
 - **At-least-once ve idempotency:** Mesajların en az bir kez iletilmesi garanti edilir, aynı mesajın tekrar işlenmesi durumunda veri tekrar yazılmaz.
 - **Ground-truth izolasyonu:** Enjekte edilen senaryoların türü (normal/zararlı işlem) tespit sistemine hiçbir şekilde sızmaz. Veri erişiminde ayrım veritabanı yetkilendirmesiyle sağlanır.
 - **Alert yazım sırası:** Bir alert oluştuğunda önce Postgres'e yazılır ve bu yazımın başarılı olduğu doğrulanır, ardından mesaj kuyruğuna gönderilir. Böylece iki sistem arasında tutarsızlık riski en aza indirilir.
-- **Tespit sistemi kuralları:** Structuring, smurfing ve mule fan-in event-time sliding window'larda değerlendirilir.
+- **Tespit sistemi kuralları:** Structuring, smurfing ve mule fan-in event-time sliding window'larda, dormant activation ise hesap bazlı işlem geçmişi takibiyle değerlendirilir.
+- **Incremental yükleme:** dbt staging modelleri ham tabloya yazılma zamanına (`inserted_at`) göre ilerler, simüle `event_time`'a göre değil. Böylece geriye tarihli işlemler (ör. dormant activation için gönderilen 30+ gün eski son aktivite işlemi) staging'e düşmez diye kaybolmaz. Bu düzeltmeden önce veri yüklenmiş bir veritabanında bir kez `dbt run --full-refresh -s stg_transactions` çalıştırılmalıdır.
 - **Doğrulama:** Birim testleri broker veya veritabanına bağımlı değildir.
 
 ---
@@ -157,8 +158,8 @@ The system evaluates transactions within seconds, catches suspicious behavior pa
 | Schema and validation | `pydantic` | Done |
 | Simulation | Python (`faker` and `numpy`) | Done |
 | Data storage | PostgreSQL | Done |
-| Transformation | dbt-postgres, incremental staging models and precision/recall model | Done |
-| State management | In-memory sliding window and Redis | Sliding window is done for two rule, Redis planned |
+| Transformation | dbt-postgres, incremental staging models, precision/recall model and gold marts (account risk score, daily alert summary, hourly transaction volume) | Done |
+| State management | In-memory sliding window and Redis | Sliding window is done for three rules (structuring, smurfing, mule fan-in), account history tracking for dormant activation, Redis planned |
 | Monitoring | Grafana (PostgreSQL data source, provisioned dashboard and alert) | Done |
 | Notification | Slack/Discord webhook and SMTP | Webhook done, SMTP planned |
 | Testing | pytest | Done |
@@ -180,7 +181,7 @@ Detection logic runs in memory, while analytical calculations run in the SQL lay
 
 ## Data Source
 
-All data in the platform is synthetic, no real transaction data is used. The generated customer profiles feed both the transaction simulation and the detection side. Structuring, smurfing, and mule fan-in scenarios are currently injected into the stream. Account takeover and dormant-account activation remain planned. Mule fan-in is generated as `transfer_in` transactions from many distinct source accounts to one target account. True labels for injected transactions are stored in the separate `answer_key` table. The detection system has no access to these labels, so performance can be measured fairly and without bias.
+All data in the platform is synthetic, no real transaction data is used. The generated customer profiles feed both the transaction simulation and the detection side. Structuring, smurfing, mule fan-in and dormant activation (an account that was silent for a long time suddenly sends large transfers) scenarios are currently injected into the stream. For dormant activation the producer sends one backdated last-activity transaction (backfill) 30+ simulated days before the series, and the rule looks only at the transaction history in the stream. Account takeover remains planned. Mule fan-in is generated as `transfer_in` transactions from many distinct source accounts to one target account. True labels for injected transactions are stored in the separate `answer_key` table. The detection system has no access to these labels, so performance can be measured fairly and without bias.
 
 ## Entity-Relationship Diagram
 
@@ -273,5 +274,6 @@ python scripts/postgres/exec_02_grafana_access.py
 - **At-least-once and idempotency:** Message delivery is guaranteed at least once, and if a message gets processed again, it does not get written to the database twice.
 - **Ground-truth isolation:** The true labels of injected scenarios (normal/suspicious transaction) never leak into the detection system. Data access authorization is provided by database permissions.
 - **Alert write order:** When an alert is created, it is written to PostgreSQL first and this write is confirmed as successful, only then is it sent to the message queue. This keeps the risk of inconsistency between the two systems as low as possible.
-- **Detection system rules:** Structuring, smurfing, and mule fan-in run over event-time sliding windows.
+- **Detection system rules:** Structuring, smurfing, and mule fan-in run over event-time sliding windows, while dormant activation is evaluated from per-account transaction history.
+- **Incremental loading:** The dbt staging models advance by the time a row was written to the raw table (`inserted_at`), not by the simulated `event_time`. This way backdated transactions (for example the 30+ day old last-activity transaction sent for dormant activation) are not dropped from staging. A database loaded before this fix needs a one-time `dbt run --full-refresh -s stg_transactions`.
 - **Verification:** Unit tests do not require a broker or database.

@@ -365,6 +365,7 @@ def run_short_simulation(days, transactions_per_day):
         calls.append({"is_poisoned": is_poisoned, "scenario_id": scenario_details["scenario_id"] if scenario_details else None})
 
     with patch.object(txn_producer, "create_transaction_event", side_effect=record), \
+         patch.object(txn_producer, "dormant_pool", {}), \
          patch.object(txn_producer.time, "sleep"), \
          patch.dict(txn_producer.scenario["trigger_possibility"], ALWAYS_TRIGGER):
         random.seed(0)

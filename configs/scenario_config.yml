@@ -64,6 +64,24 @@ scenario_types:
     min_distinct_counterparties: 8 # minimum number of accounts to get transactions
     min_total_amount: 20000
 
+  dormant_activation:
+    rule_id: "R-004"
+    severity: "high"
+    name: "dormant_activation"
+    forced_txn_type: "transfer_out"
+    series_length:
+      min: 3
+      max: 5
+    inter_transaction_gap_minutes:  # simulated time gap between two transactions in the series
+      min: 10
+      max: 60
+    window_hours: 24
+    min_dormant_days: 30            # inactivity gap in simulated days
+    min_amount: 2000
+    max_amount: 8000                # stays below the structuring band
+    min_count: 3                    # qualifying transactions after reactivation
+    min_total_amount: 10000
+
 max_active_scenarios: 5            # maximum number of scenario series running at the same time
 
 trigger_possibility:

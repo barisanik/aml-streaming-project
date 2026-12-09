@@ -26,8 +26,10 @@ FROM {{ source('raw', 'transactions') }}
 {% if is_incremental() %}
 
 -- COALESCE loads everything when the target table exists but is still empty.
-WHERE event_time >= (
-    SELECT COALESCE(MAX(event_time) - INTERVAL '{{ var("lookback_mins") }} minutes', '-infinity'::timestamptz)
+-- event_time is simulated and can be backdated (e.g. dormant backfills).
+-- inserted_at tracks raw writes so late or backdated rows are picked up.
+WHERE inserted_at >= (
+    SELECT COALESCE(MAX(inserted_at) - INTERVAL '{{ var("lookback_mins") }} minutes', '-infinity'::timestamptz)
     FROM {{ this }}
 )
 

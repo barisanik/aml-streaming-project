@@ -369,13 +369,16 @@ def build_structuring_series():
 def test_evaluate_transaction_writes_alert_to_db_before_publishing():
     calls = MagicMock()
     window_state = txn_consumer.WindowState(txn_consumer.window_config)
+    account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
 
     with patch('txn_consumer.execute_values', side_effect=lambda *a, **k: calls.db_write()), \
          patch('txn_consumer.logging.warning'):
         calls.producer.produce.side_effect = lambda *a, **k: calls.publish()
         alerts = []
         for transaction in build_structuring_series():
-            alerts = txn_consumer.evaluate_transaction(MagicMock(), window_state, calls.producer, "alerts", transaction)
+            alerts = txn_consumer.evaluate_transaction(
+                MagicMock(), window_state, account_history, calls.producer, "alerts", transaction,
+            )
 
     assert [a.rule_id for a in alerts] == ["R-001"]
     called = [c[0] for c in calls.mock_calls if c[0] in ("db_write", "publish")]
@@ -383,10 +386,13 @@ def test_evaluate_transaction_writes_alert_to_db_before_publishing():
 
 def test_evaluate_transaction_returns_no_alert_below_threshold():
     window_state = txn_consumer.WindowState(txn_consumer.window_config)
+    account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
     producer = MagicMock()
 
     with patch('txn_consumer.execute_values') as mock_execute_values:
-        alerts = txn_consumer.evaluate_transaction(MagicMock(), window_state, producer, "alerts", build_transaction())
+        alerts = txn_consumer.evaluate_transaction(
+            MagicMock(), window_state, account_history, producer, "alerts", build_transaction(),
+        )
 
     assert alerts == []
     mock_execute_values.assert_not_called()
@@ -394,9 +400,12 @@ def test_evaluate_transaction_returns_no_alert_below_threshold():
 
 def evaluate_series(window_state, transactions):
     """Runs transactions through evaluate_transaction and returns the alerts of each one."""
+    account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
     with patch('txn_consumer.execute_values'), patch('txn_consumer.logging.warning'):
         return [
-            txn_consumer.evaluate_transaction(MagicMock(), window_state, MagicMock(), "alerts", transaction)
+            txn_consumer.evaluate_transaction(
+                MagicMock(), window_state, account_history, MagicMock(), "alerts", transaction,
+            )
             for transaction in transactions
         ]
 
@@ -478,6 +487,7 @@ def run_with_messages(messages, poll_count):
         txn_consumer.run(
             consumer, dlq_producer, MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
+            txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=lambda: next(polls) >= poll_count,
         )
@@ -516,6 +526,7 @@ def test_run_flushes_on_idle_poll_without_waiting_for_next_message():
         txn_consumer.run(
             consumer, MagicMock(), MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
+            txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=stop,
         )
@@ -546,6 +557,7 @@ def test_run_writes_final_heartbeat_after_final_commit_on_shutdown():
         txn_consumer.run(
             consumer, MagicMock(), MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
+            txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=lambda: next(polls) >= 1,
         )
