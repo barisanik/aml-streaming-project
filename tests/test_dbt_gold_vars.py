@@ -20,7 +20,12 @@ sys.path.insert(0, str(PROJECT_ROOT / "shared"))
 
 from schemas import Severity
 
-GOLD_MODELS = ["mart_account_risk_score", "mart_daily_alert_summary", "mart_hourly_transaction_volume"]
+GOLD_MODELS = [
+    "mart_account_risk_score",
+    "mart_daily_alert_summary",
+    "mart_hourly_transaction_volume",
+    "mart_account_timeline",
+]
 INCREMENTAL_GOLD_MODELS = ["mart_daily_alert_summary", "mart_hourly_transaction_volume"]
 
 

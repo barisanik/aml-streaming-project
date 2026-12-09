@@ -174,3 +174,105 @@ models:
         tests:
           - not_null
 
+  - name: mart_account_timeline
+    description: >
+      One row per transaction with the alerts it raised, ordered per account on the synthetic clock.
+      Row level transaction data (the other marts are aggregates) built only from stg_transactions and
+      stg_alerts; it holds no answer key or scenario data. event_time is the simulated clock,
+      first_alert_time is real wall-clock time; never compare the two. Rebuilt in full on every run
+      because each row depends on the account's whole history, so its tests check every row and do not
+      use the lookback_mins filter.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['account_id', 'account_txn_seq']
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "(account_txn_seq = 1) = (previous_event_time IS NULL)"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "(alert_count > 0) = is_alert_transaction"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "is_alert_transaction = (alert_rule_ids IS NOT NULL AND alert_max_severity IS NOT NULL AND first_alert_time IS NOT NULL)"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "NOT device_changed OR (device_id IS NOT NULL AND previous_device_id IS NOT NULL)"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "NOT is_new_device OR device_changed"
+    columns:
+      - name: account_id
+        tests:
+          - not_null
+      - name: transaction_id
+        tests:
+          - unique
+          - not_null
+      - name: event_time
+        description: Simulated transaction time (synthetic clock). Orders the timeline.
+        tests:
+          - not_null
+      - name: account_txn_seq
+        description: Position of the transaction in the account, 1 for the first, by event_time then transaction_id.
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: device_id
+        description: NULL for atm and branch transactions, which carry no device.
+      - name: previous_event_time
+        description: Simulated event_time of the account's previous transaction, NULL for the first one.
+      - name: days_since_previous_txn
+        description: Simulated days since the account's previous transaction (fractional), NULL only for the first one.
+        tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: previous_device_id
+        description: Latest non-null device_id among the account's earlier transactions; atm and branch rows are skipped.
+      - name: device_changed
+        description: >
+          True when this transaction has a device_id and it differs from previous_device_id. False when
+          either is NULL (atm and branch, or no earlier device), so a mobile and web switch counts as a change.
+        tests:
+          - not_null
+      - name: is_new_device
+        description: True the first time a device_id appears on an account that already had another device.
+        tests:
+          - not_null
+      - name: city_changed
+        description: City differs from the previous transaction's city, false for the first transaction.
+        tests:
+          - not_null
+      - name: country_changed
+        description: Country differs from the previous transaction's country, false for the first transaction.
+        tests:
+          - not_null
+      - name: is_new_country
+        description: True the first time a country appears on the account, false for the first transaction.
+        tests:
+          - not_null
+      - name: alert_count
+        description: Alert rows raised on this transaction, replay duplicates included; 0 when none.
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: alert_rule_ids
+        description: Distinct rule ids that fired on this transaction, sorted and comma separated (e.g. "R-004,R-005").
+      - name: alert_max_severity
+        description: Highest alert severity on this transaction.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['low', 'medium', 'high']
+      - name: first_alert_time
+        description: Real wall-clock alert_time of the first alert on this transaction, not the simulated clock.
+      - name: is_alert_transaction
+        description: True when at least one alert was raised on this transaction.
+        tests:
+          - not_null
+
