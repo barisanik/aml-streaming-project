@@ -12,6 +12,23 @@ vars:
   lookback_mins: 15
   scenario_grace_mins: 5   # a scenario counts towards recall only after its last injection is this old
 
+  # Account risk score (mart_account_risk_score).
+  # score = sum over rules of min(unique triggers, cap) x rule weight x severity weight
+  risk_lookback_days: 7          # synthetic days, counted back from the latest alert event_time
+  risk_trigger_cap: 5            # unique triggers counted per account and rule, keeps one noisy rule from dominating
+  risk_rule_weights:             # R-002 has known organic false positives, so it weighs less
+    R-001: 3
+    R-002: 1
+    R-003: 3
+  risk_default_rule_weight: 1    # rules missing from risk_rule_weights
+  risk_severity_weights:
+    low: 1
+    medium: 2
+    high: 4
+  risk_band_thresholds:          # score >= high is high, score >= medium is medium, otherwise low
+    medium: 6
+    high: 20
+
 clean-targets:         # directories to be removed by `dbt clean`
   - "target"
   - "dbt_packages"

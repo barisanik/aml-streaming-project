@@ -45,3 +45,132 @@ models:
               arguments:
                 min_value: 0
                 max_value: 1
+
+  - name: mart_account_risk_score
+    description: >
+      Risk score per account over the last risk_lookback_days synthetic days. The score is the sum over
+      rules of min(unique triggers, risk_trigger_cap) x rule weight x severity weight. Weights, cap and
+      band thresholds are dbt vars in dbt_project.yml. Built only from alerts, it holds no answer key data.
+    tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "distinct_rules <= unique_triggers"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "first_trigger_event_time <= last_trigger_event_time AND last_trigger_event_time <= scored_as_of_event_time"
+    columns:
+      - name: account_id
+        description: Account that raised at least one alert in the window.
+        tests:
+          - unique
+          - not_null
+      - name: risk_score
+        description: Weighted and capped trigger points.
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                inclusive: false
+      - name: risk_band
+        description: low, medium or high, from risk_band_thresholds.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['low', 'medium', 'high']
+      - name: unique_triggers
+        description: Distinct (transaction_id, rule_id) pairs in the window, before the cap.
+      - name: distinct_rules
+        description: Number of different rules that fired for the account.
+      - name: rule_breakdown
+        description: JSON object per rule_id with triggers, counted_triggers and points.
+        tests:
+          - not_null
+      - name: scored_as_of_event_time
+        description: Latest alert event_time, the end of the scoring window.
+
+  - name: mart_daily_alert_summary
+    description: >
+      Alert counts and detection latency per synthetic day (event_time, UTC) and rule.
+      Incremental merge that recomputes the days touched by new alert rows.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['alert_date', 'rule_id']
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "distinct_accounts <= unique_triggers AND unique_triggers <= alert_rows"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "low_severity_alerts + medium_severity_alerts + high_severity_alerts = alert_rows"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "p50_detection_latency_ms <= p95_detection_latency_ms"
+    columns:
+      - name: alert_date
+        description: Synthetic day of the alert event_time in UTC.
+        tests:
+          - not_null
+      - name: rule_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('scenario_rule_map')
+                field: expected_rule_id
+      - name: alert_rows
+        description: Every alert row, replay duplicates included.
+      - name: unique_triggers
+        description: Distinct triggering transactions for the rule on that day.
+      - name: last_inserted_at
+        description: Latest inserted_at in the bucket, used as the incremental watermark.
+        tests:
+          - not_null
+
+  - name: mart_hourly_transaction_volume
+    description: >
+      Transaction count and amount per synthetic hour (event_time, UTC), channel, transaction type and currency.
+      Incremental merge that recomputes the hours touched by new transactions.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['event_hour', 'channel', 'txn_type', 'currency']
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "distinct_accounts <= txn_count AND avg_amount <= max_amount"
+    columns:
+      - name: event_hour
+        description: Synthetic hour of the transaction event_time in UTC.
+        tests:
+          - not_null
+      - name: channel
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['mobile', 'web', 'atm', 'branch']
+      - name: txn_type
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['transfer_in', 'transfer_out', 'card_payment', 'cash_deposit', 'cash_withdrawal']
+      - name: currency
+        tests:
+          - not_null
+      - name: txn_count
+        tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                inclusive: false
+      - name: total_amount
+        tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                inclusive: false
+      - name: last_inserted_at
+        description: Latest inserted_at in the bucket, used as the incremental watermark.
+        tests:
+          - not_null
+
