@@ -56,7 +56,7 @@ PROFILES_PATH = Path(__file__).resolve().parent.parent / "simulator" / "profiles
 SHARED_DIR = PROJECT_ROOT / "shared"
 
 sys.path.insert(0, str(SHARED_DIR))
-from schemas import Channel, ScenarioType, Transaction, TxnType, profile_device_id
+from schemas import Channel, ScenarioType, Transaction, TxnType, profile_device_id, to_cents
 
 DORMANT_ACTIVATION = ScenarioType.DORMANT_ACTIVATION.value
 ACCOUNT_TAKEOVER = ScenarioType.ACCOUNT_TAKEOVER.value
@@ -256,12 +256,20 @@ def eligible_takeover_victim(profile, rules):
     )
 
 
+def bounded_cents(amount, low, high):
+    """Round a drawn amount to cents without leaving [low, high]."""
+    low = to_cents(low, rounding=ROUND_CEILING)
+    high = to_cents(high, rounding=ROUND_FLOOR)
+    if low > high:
+        raise ValueError(f"Amount bounds hold no cent value | low={low} high={high}")
+    return min(max(to_cents(amount), low), high)
+
+
 def plan_takeover_amounts(rules, mean, series_length):
-    cent = Decimal("0.01")
     min_amount = Decimal(str(rules["min_amount"]))
     floor = max(min_amount, mean * Decimal(str(rules["spike_multiplier"])))
-    floor = floor.quantize(cent, rounding=ROUND_CEILING)
-    cap = Decimal(str(rules["max_amount"])).quantize(cent, rounding=ROUND_FLOOR)
+    floor = to_cents(floor, rounding=ROUND_CEILING)
+    cap = to_cents(rules["max_amount"], rounding=ROUND_FLOOR)
     if floor > cap:
         raise ValueError("Account takeover amount bounds cannot meet min_amount and spike_multiplier")
 
@@ -277,10 +285,10 @@ def plan_takeover_amounts(rules, mean, series_length):
             mean * Decimal(str(behavior_rng.uniform(multiplier["min"], multiplier["max"]))),
             min_amount * Decimal(str(behavior_rng.uniform(1.0, 1.5))),
         )
-        amount = max(floor, amount.quantize(cent))
+        amount = max(floor, to_cents(amount))
         if band_low <= amount <= band_high:
             amount = band_high + Decimal(str(behavior_rng.uniform(1, 500)))
-        amount = min(amount.quantize(cent), cap)
+        amount = min(to_cents(amount), cap)
         if band_low <= amount <= band_high:
             raise ValueError("Account takeover max_amount cannot avoid the structuring band")
         amounts.append(amount)
@@ -358,8 +366,12 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
             scenario_type["min_amount"],
             scenario_type["min_total_amount"] / series_length,
         )
+        # Bounded cents keep every amount at or above the floor, so the total still meets min_total_amount.
         mule_amounts = [
-            random.uniform(amount_floor, scenario_type["max_amount"])
+            bounded_cents(
+                random.uniform(amount_floor, scenario_type["max_amount"]),
+                amount_floor, scenario_type["max_amount"],
+            )
             for _ in range(series_length)
         ]
 
@@ -421,9 +433,10 @@ def get_forced_values(scenario_details):
     if scenario_type_name == "structuring":
         low = rules["threshold"] * rules["band_low_pct"]
         high = rules["threshold"] * rules["band_high_pct"]
-        amount = random.uniform(low, high)
+        amount = bounded_cents(random.uniform(low, high), low, high)
     elif scenario_type_name == "smurfing":
-        amount = random.uniform(rules["min_amount"], rules["max_amount"])
+        low, high = rules["min_amount"], rules["max_amount"]
+        amount = bounded_cents(random.uniform(low, high), low, high)
     elif scenario_type_name == "mule_fan_in":
         amount = scenario_details["mule_amounts"][scenario_details["event_index"]]
     elif scenario_type_name == DORMANT_ACTIVATION:
@@ -476,7 +489,7 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
             txn_type_probabilities = [config["transaction_type_weights"][t] for t in txn_type_order]
             txn_type = random.choices(txn_type_order, weights=txn_type_probabilities)[0]
         channel = choose_channel(txn_type, event_time)
-        amount = np.random.lognormal(mean=customer_profile["avg_amount_mu"], sigma=customer_profile["avg_amount_sigma"])
+        amount = to_cents(np.random.lognormal(mean=customer_profile["avg_amount_mu"], sigma=customer_profile["avg_amount_sigma"]))
 
         device_id = None
         if channel == Channel.MOBILE.value:

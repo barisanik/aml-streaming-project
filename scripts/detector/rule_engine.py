@@ -18,6 +18,8 @@ from pathlib import Path
 
 import yaml
 
+from schemas import to_cents
+
 def load_config(path: Path) -> dict:
     """Loads yaml files specificly."""
     with open(path, "r", encoding="utf-8") as f:
@@ -243,7 +245,7 @@ def summarize_account_takeover(account_baseline, account_id, transactions):
     return {
         "qualifying_transaction_count": len(transactions),
         "total_amount": str(sum(transaction.amount for transaction in transactions)),
-        "baseline_mean_amount": str(session.baseline_mean),
+        "baseline_mean_amount": str(to_cents(session.baseline_mean)),  # derived mean, shown at cent precision
         "new_device_id": session.device_id,
         "new_country": session.country,
         "known_device_count": session.known_device_count,

@@ -126,7 +126,8 @@ def test_producer_records_only_first_validated_amounts_after_enqueue(monkeypatch
         txn_producer.create_transaction_event(START, victim, False, None, conn, event_time=START)
 
     expected = [txn_producer.Transaction.model_validate(item).amount for item in payloads()[:LEARNING_COUNT]]
-    assert expected == [Decimal(str(amount)) for amount in amounts[:LEARNING_COUNT]]
+    assert expected == [Decimal(str(amount)).quantize(Decimal("0.01")) for amount in amounts[:LEARNING_COUNT]]
+    assert expected[0] == Decimal("120.12")
     assert txn_producer.account_baselines["victim"] == {"count": len(amounts), "amounts": expected}
 
 

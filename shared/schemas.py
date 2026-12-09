@@ -9,11 +9,28 @@
 """
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 from typing import Optional
 from uuid import UUID, uuid5
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+#-- Category: Money helpers
+
+CENT = Decimal("0.01")
+
+
+def to_cents(amount, rounding=ROUND_HALF_UP) -> Decimal:
+    """Return amount as a Decimal at cent precision.
+
+    The default rounding is half away from zero, the way PostgreSQL rounds into numeric(18, 2),
+    so a value kept in memory equals the value stored in raw.transactions.
+    Floats go through their shortest repr, so 0.1 becomes Decimal("0.1") and not its binary expansion.
+    """
+    if not isinstance(amount, Decimal):
+        amount = Decimal(repr(float(amount))) if isinstance(amount, float) else Decimal(str(amount))
+    return amount.quantize(CENT, rounding=rounding)
 
 
 #-- Category: Enums
@@ -78,6 +95,15 @@ class Transaction(BaseModel):
     event_time: datetime  # simulated clock (UTC), used for rule windows
     produced_at: datetime  # real wall-clock (UTC), used for latency measurement
     device_id: Optional[str] = None
+
+    @field_validator("amount")
+    @classmethod
+    def amount_in_cents(cls, amount: Decimal) -> Decimal:
+        """Keep every parsed amount at cent precision, as raw.transactions stores it."""
+        try:
+            return to_cents(amount)
+        except InvalidOperation as e:
+            raise ValueError("amount cannot be represented at cent precision") from e
 
 
 class Alert(BaseModel):

@@ -536,7 +536,7 @@ def test_mule_fan_in_summary_contains_explainable_metrics():
 
     assert summary["qualifying_transaction_count"] == mule_fan_in_min_count
     assert summary["distinct_counterparty_count"] == mule_fan_in_min_distinct_counterparties
-    assert summary["total_amount"] == str(mule_fan_in_min_total_amount)
+    assert summary["total_amount"] == f"{mule_fan_in_min_total_amount:.2f}"
     assert summary["thresholds"]["min_total_amount"] == mule_fan_in_min_total_amount
 
 
