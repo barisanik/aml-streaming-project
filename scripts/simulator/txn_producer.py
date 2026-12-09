@@ -56,9 +56,10 @@ PROFILES_PATH = Path(__file__).resolve().parent.parent / "simulator" / "profiles
 SHARED_DIR = PROJECT_ROOT / "shared"
 
 sys.path.insert(0, str(SHARED_DIR))
-from schemas import Channel, ScenarioType, Transaction, TxnType
+from schemas import Channel, ScenarioType, Transaction, TxnType, profile_device_id
 
 DORMANT_ACTIVATION = ScenarioType.DORMANT_ACTIVATION.value
+ACCOUNT_TAKEOVER = ScenarioType.ACCOUNT_TAKEOVER.value
 
 # Logging parameters
 logging.basicConfig(
@@ -76,11 +77,16 @@ def load_config(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
-def load_profiles(path: Path) -> dict:
-    """Loads json files specificly."""
+def load_profiles(path: Path) -> list[dict]:
+    """Load profiles and derive devices for profiles generated before device fields existed."""
     with open(path, "r", encoding="utf-8") as f:
-        json_file = json.load(f)
-        return json_file
+        loaded_profiles = json.load(f)
+    for profile in loaded_profiles:
+        for channel in (Channel.MOBILE.value, Channel.WEB.value):
+            field = f"{channel}_device_id"
+            if field not in profile:
+                profile[field] = profile_device_id(profile["account_id"], channel)
+    return loaded_profiles
 
 def build_dormant_pool(profiles, min_dormant_days):
     """Return inactivity gaps keyed by account, relative to the newest profile activity."""
@@ -105,15 +111,25 @@ def build_dormant_pool(profiles, min_dormant_days):
 ## CONFIGS
 config = load_config(CONFIG_PATH)
 scenario = load_config(SCN_CONFIG_PATH)
+scenario_types = scenario["scenario_types"]
 max_active_scenarios = scenario["max_active_scenarios"]
 profiles = load_profiles(PROFILES_PATH)
 dormant_pool = build_dormant_pool(
     profiles, scenario["scenario_types"][DORMANT_ACTIVATION]["min_dormant_days"]
 )
+ever_dormant = set(dormant_pool)
+
+current_mobile_device: dict[str, str] = {}
+visited_countries: dict[str, set[str]] = {
+    profile["account_id"]: {profile["home_country"]} for profile in profiles
+}
+account_baselines: dict[str, dict] = {}
+account_devices: dict[str, set[str]] = {}
 
 ## SEED
 # Set seed for reproducability.
 seed = config["reproducibility"]["seed"]
+behavior_rng = random.Random(seed + 1)
 random.seed(seed)
 np.random.seed(seed)
 Faker.seed(seed)
@@ -176,11 +192,83 @@ def write_answer_key(cur, transaction_id, scenario_id, scenario_type, injected_a
     """
     cur.execute(sql, (str(transaction_id), scenario_id, scenario_type, injected_at))
 
+def new_device_id(profile):
+    account_id = profile["account_id"]
+    known = account_devices.get(account_id, set()) | {
+        profile["mobile_device_id"], profile["web_device_id"], current_mobile_device.get(account_id),
+    }
+    while True:
+        device_id = f"DEV-{behavior_rng.getrandbits(64):016x}"
+        if device_id not in known:
+            return device_id
+
+
+def unvisited_locations(profile):
+    visited = visited_countries.get(profile["account_id"], {profile["home_country"]})
+    return [
+        location for location in config["account_behavior"]["foreign_locations"]
+        if location["country"] not in visited
+    ]
+
+
+def baseline_mean(account_baseline):
+    amounts = account_baseline["amounts"]
+    return sum(amounts) / len(amounts)
+
+
+def eligible_takeover_victim(profile, rules):
+    account_id = profile["account_id"]
+    account_baseline = account_baselines.get(account_id)
+    return (
+        account_id not in ever_dormant
+        and account_baseline is not None
+        and account_baseline["count"] >= rules["learning_txn_count"]
+        and baseline_mean(account_baseline) * Decimal(str(rules["amount_multiplier"]["min"]))
+        <= Decimal(str(rules["max_amount"]))
+        and bool(unvisited_locations(profile))
+    )
+
+
+def plan_takeover_amounts(rules, mean, series_length):
+    cent = Decimal("0.01")
+    min_amount = Decimal(str(rules["min_amount"]))
+    floor = max(min_amount, mean * Decimal(str(rules["spike_multiplier"])))
+    floor = floor.quantize(cent, rounding=ROUND_CEILING)
+    cap = Decimal(str(rules["max_amount"])).quantize(cent, rounding=ROUND_FLOOR)
+    if floor > cap:
+        raise ValueError("Account takeover amount bounds cannot meet min_amount and spike_multiplier")
+
+    structuring = scenario_types["structuring"]
+    threshold = Decimal(str(structuring["threshold"]))
+    band_low = threshold * Decimal(str(structuring["band_low_pct"]))
+    band_high = threshold * Decimal(str(structuring["band_high_pct"]))
+    multiplier = rules["amount_multiplier"]
+
+    amounts = []
+    for _ in range(series_length):
+        amount = max(
+            mean * Decimal(str(behavior_rng.uniform(multiplier["min"], multiplier["max"]))),
+            min_amount * Decimal(str(behavior_rng.uniform(1.0, 1.5))),
+        )
+        amount = max(floor, amount.quantize(cent))
+        if band_low <= amount <= band_high:
+            amount = band_high + Decimal(str(behavior_rng.uniform(1, 500)))
+        amount = min(amount.quantize(cent), cap)
+        if band_low <= amount <= band_high:
+            raise ValueError("Account takeover max_amount cannot avoid the structuring band")
+        amounts.append(amount)
+    return amounts
+
+
 def create_scenario(current_sim_time, customer_profile, scenario_type):
     """Create scenario with details using random function and scenario config."""
     scenario_id = str(uuid.uuid4())
-    series_length = random.randint(scenario_type["series_length"]["min"],scenario_type["series_length"]["max"])
     scenario_name = scenario_type["name"]
+    is_takeover = scenario_name == ACCOUNT_TAKEOVER
+    rng = behavior_rng if is_takeover else random
+    series_length = rng.randint(scenario_type["series_length"]["min"], scenario_type["series_length"]["max"])
+    if is_takeover and series_length < scenario_type["min_count"]:
+        raise ValueError("Account takeover series_length must be at least min_count")
     if scenario_name == DORMANT_ACTIVATION and series_length < scenario_type["min_count"]:
         raise ValueError("Dormant activation series_length must be at least min_count")
 
@@ -193,16 +281,17 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
     # Set due times of transactions in series.
     due_times = []
     t = current_sim_time
-    for _ in range(series_length):
-        gap = random.randint(gap_min, gap_max)
+    for _ in range(series_length - 1 if is_takeover else series_length):
+        gap = rng.randint(gap_min, gap_max)
         t = t + timedelta(minutes=gap)
         due_times.append(t)
 
-    due_times.pop(0)    # Remove first due time to avoid duplicate first time transaction.
-
-    # Keep all due dates in window limit
-    if due_times and due_times[-1] > window_limit:
-        due_times[-1] = window_limit
+    if is_takeover:
+        due_times = [min(due_time, window_limit) for due_time in due_times]
+    else:
+        due_times.pop(0)    # Remove first due time to avoid duplicate first time transaction.
+        if due_times and due_times[-1] > window_limit:
+            due_times[-1] = window_limit
 
     mule_counterparty_ids = []
     mule_amounts = []
@@ -277,6 +366,15 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
             for _ in range(series_length)
         ]
     
+    if is_takeover:
+        account_baseline = account_baselines[customer_profile["account_id"]]
+        scenario_data["takeover_device_id"] = new_device_id(customer_profile)
+        scenario_data["takeover_location"] = behavior_rng.choice(unvisited_locations(customer_profile))
+        scenario_data["takeover_channel"] = behavior_rng.choice((Channel.MOBILE.value, Channel.WEB.value))
+        scenario_data["takeover_amounts"] = plan_takeover_amounts(
+            scenario_type, baseline_mean(account_baseline), series_length,
+        )
+
     logging.warning(f"NEW SCENARIO: {scenario_id}")
     
     return scenario_data
@@ -303,6 +401,8 @@ def get_forced_values(scenario_details):
         amount = scenario_details["mule_amounts"][scenario_details["event_index"]]
     elif scenario_type_name == DORMANT_ACTIVATION:
         amount = scenario_details["dormant_amounts"][scenario_details["event_index"]]
+    elif scenario_type_name == ACCOUNT_TAKEOVER:
+        amount = scenario_details["takeover_amounts"][scenario_details["event_index"]]
     else:
         amount = None
 
@@ -315,24 +415,49 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
     transaction_id = uuid.uuid4()
     topic = config["topics"]["transactions_topic"]
     account_id = customer_profile['account_id']
+    allow_account_behavior = not is_poisoned and event_time is None
     if event_time is None:
         event_time = current_sim_time
     produced_at = datetime.now(timezone.utc)
-    merchant_category = random.choice(customer_profile["preferred_merchant_categories"])
+    scenario_name = scenario_details["scenario_type"] if is_poisoned else None
+    rng = behavior_rng if scenario_name == ACCOUNT_TAKEOVER else random
+    merchant_category = rng.choice(customer_profile["preferred_merchant_categories"])
     city = customer_profile["home_city"]
     country = customer_profile["home_country"]
-    txn_type_order = [t.value for t in TxnType]
-    txn_type_probabilities = [config["transaction_type_weights"][t] for t in txn_type_order]
-    txn_type = random.choices(txn_type_order, weights=txn_type_probabilities)[0]
-    
-    # Channel: Sets a random channel according to time band (morning, afternoon, evening and night). Every time band has different probability distribution for each channel.
-    channel_order = [c.value for c in Channel]
-    time_band = get_time_band(event_time)
-    time_band_probabilities = [config["channel"][time_band][c] for c in channel_order]
-    channel = random.choices(channel_order, weights=time_band_probabilities)[0]
+    new_mobile_device = None
+    if scenario_name == ACCOUNT_TAKEOVER:
+        txn_type, amount = get_forced_values(scenario_details)
+        channel = scenario_details["takeover_channel"]
+        device_id = scenario_details["takeover_device_id"]
+        location = scenario_details["takeover_location"]
+        city, country = location["city"], location["country"]
+    else:
+        txn_type_order = [t.value for t in TxnType]
+        txn_type_probabilities = [config["transaction_type_weights"][t] for t in txn_type_order]
+        txn_type = random.choices(txn_type_order, weights=txn_type_probabilities)[0]
 
-    # Generate personalized amount for customer
-    amount = np.random.lognormal(mean=customer_profile["avg_amount_mu"], sigma=customer_profile["avg_amount_sigma"])
+        # Channel weights vary by the simulated time of day.
+        channel_order = [c.value for c in Channel]
+        time_band = get_time_band(event_time)
+        time_band_probabilities = [config["channel"][time_band][c] for c in channel_order]
+        channel = random.choices(channel_order, weights=time_band_probabilities)[0]
+        amount = np.random.lognormal(mean=customer_profile["avg_amount_mu"], sigma=customer_profile["avg_amount_sigma"])
+
+        device_id = None
+        if channel == Channel.MOBILE.value:
+            device_id = current_mobile_device.get(account_id, customer_profile["mobile_device_id"])
+        elif channel == Channel.WEB.value:
+            device_id = customer_profile["web_device_id"]
+
+        if allow_account_behavior:
+            behavior = config["account_behavior"]
+            draw = behavior_rng.random()
+            phone_probability = behavior["new_device_probability"]
+            if draw < phone_probability and channel == Channel.MOBILE.value:
+                new_mobile_device = device_id = new_device_id(customer_profile)
+            elif phone_probability <= draw < phone_probability + behavior["travel_probability"]:
+                location = behavior_rng.choice(behavior["foreign_locations"])
+                city, country = location["city"], location["country"]
 
     # Sets currency of transaction according to location of customer
     if country == "TR":
@@ -367,20 +492,18 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
             finally:
                 cur.close()
         
-        forced_values = get_forced_values(scenario_details=scenario_details)
-
-        txn_type = forced_values[0]
-        amount = forced_values[1]
+        if scenario_name != ACCOUNT_TAKEOVER:
+            txn_type, amount = get_forced_values(scenario_details)
     
     counterpart_id = str(uuid.uuid4())
-    if is_poisoned and scenario_details["scenario_type"] == "mule_fan_in":
+    if scenario_name == "mule_fan_in":
         counterpart_id = scenario_details["mule_counterparty_ids"][
             scenario_details["event_index"]
         ]
     elif txn_type in (TxnType.TRANSFER_IN.value, TxnType.TRANSFER_OUT.value) and len(profiles) > 1:
-        counterpart_id = str(random.choice(profiles)["account_id"])
+        counterpart_id = str(rng.choice(profiles)["account_id"])
         while counterpart_id == account_id:
-            counterpart_id = str(random.choice(profiles)["account_id"])
+            counterpart_id = str(rng.choice(profiles)["account_id"])
     elif txn_type == TxnType.CARD_PAYMENT.value:
         counterpart_id = fake.bothify(text="MER-########")
     elif txn_type in (TxnType.CASH_DEPOSIT.value, TxnType.CASH_WITHDRAWAL.value):
@@ -400,6 +523,7 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
         "country": country,
         "event_time": event_time,
         "produced_at": produced_at,
+        "device_id": device_id,
     }
 
     try:
@@ -415,9 +539,19 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
         value=json.dumps(payload).encode("utf-8"),
         callback=delivery_callback,
     )
+    visited_countries.setdefault(account_id, {customer_profile["home_country"]}).add(transaction.country)
+    if transaction.device_id is not None:
+        account_devices.setdefault(account_id, set()).add(transaction.device_id)
+    if new_mobile_device is not None:
+        current_mobile_device[account_id] = new_mobile_device
+    account_baseline = account_baselines.setdefault(account_id, {"count": 0, "amounts": []})
+    takeover_rules = scenario["scenario_types"].get(ACCOUNT_TAKEOVER, scenario_types[ACCOUNT_TAKEOVER])
+    if account_baseline["count"] < takeover_rules["learning_txn_count"]:
+        account_baseline["amounts"].append(transaction.amount)
+    account_baseline["count"] += 1
     producer.poll(0)                                # process delivery callbacks without blocking
 
-    if is_poisoned and scenario_details["scenario_type"] in ("mule_fan_in", DORMANT_ACTIVATION):
+    if scenario_name in ("mule_fan_in", DORMANT_ACTIVATION, ACCOUNT_TAKEOVER):
         scenario_details["event_index"] += 1
 
     # Logging transaction
@@ -447,7 +581,8 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
         "city":             city,
         "country":          country,
         "event_time":       event_time,
-        "produced_at":      produced_at
+        "produced_at":      produced_at,
+        "device_id":        device_id,
     }
 
 def create_producer(bootstrap_servers):
@@ -469,9 +604,17 @@ def select_scenario(active_scenarios):
 
     scenario_choices = {
         name: dormant_candidates if name == DORMANT_ACTIVATION else normal_candidates
-        for name in scenario["scenario_types"]
+        for name in scenario["scenario_types"] if name != ACCOUNT_TAKEOVER
     }
     available_types = [name for name, candidates in scenario_choices.items() if candidates]
+    takeover_rules = scenario["scenario_types"].get(ACCOUNT_TAKEOVER)
+    if takeover_rules is not None:
+        takeover_candidates = [
+            profile for profile in normal_candidates if eligible_takeover_victim(profile, takeover_rules)
+        ]
+        # Keep the available types equally likely while drawing takeover choices separately.
+        if takeover_candidates and behavior_rng.randrange(len(available_types) + 1) == 0:
+            return behavior_rng.choice(takeover_candidates), takeover_rules
     if not available_types:
         return None, None
 
@@ -488,8 +631,9 @@ def produce_next_transaction(current_sim_time, active_scenarios, completed_scena
         trx_user = next(p for p in profiles if p["account_id"] == due_scenario["account_id"])   # Find scenario user
         due_time = due_scenario["due_times"].pop(0)
         is_dormant = due_scenario["scenario_type"] == DORMANT_ACTIVATION
-        # Keep the series in its simulated reactivation window even if production runs late.
-        event_time = due_time if is_dormant else current_sim_time
+        # Keep these series in their simulated windows even if production runs late.
+        use_due_time = is_dormant or due_scenario["scenario_type"] == ACCOUNT_TAKEOVER
+        event_time = due_time if use_due_time else current_sim_time
         create_transaction_event(event_time, trx_user, is_poisoned=True, scenario_details=due_scenario, conn=conn)
 
         # Checks if scenario is over or not. If it is, removes from active_scenarios list and append it into completed_scenarios.

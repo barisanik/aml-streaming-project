@@ -54,17 +54,21 @@ sys.path.insert(0, str(SHARED_DIR))
 sys.path.insert(0, str(DETECTOR_DIR))
 
 from schemas import Alert, Channel, Transaction, TxnType
+from account_baseline import AccountBaseline
 from account_history import AccountHistory
 from window_state import WindowState
 from rule_engine import (
+    check_account_takeover,
     check_dormant_activation,
     check_mule_fan_in,
     check_smurfing,
     check_structuring,
+    qualifies_account_takeover,
     qualifies_dormant_activation,
     qualifies_mule_fan_in,
     qualifies_smurfing,
     qualifies_structuring,
+    summarize_account_takeover,
     summarize_dormant_activation,
     summarize_mule_fan_in,
 )
@@ -118,6 +122,10 @@ mule_fan_in_severity = scenario_config["mule_fan_in"]["severity"]
 dormant_activation_config = scenario_config["dormant_activation"]
 dormant_activation_rule_id = dormant_activation_config["rule_id"]
 dormant_activation_severity = dormant_activation_config["severity"]
+
+account_takeover_config = scenario_config["account_takeover"]
+account_takeover_rule_id = account_takeover_config["rule_id"]
+account_takeover_severity = account_takeover_config["severity"]
 
 ## FUNCTIONS
 def create_consumer(bootstrap_servers, group_id, topic):
@@ -356,9 +364,10 @@ def parse_transaction(transaction_raw, dlq_producer, dlq_topic):
             logging.critical(f"DLQ publish failed | error={dlq_err}")
         return None
 
-def evaluate_transaction(conn, window_state, account_history, alert_producer, alerts_topic, transaction):
+def evaluate_transaction(conn, window_state, account_history, account_baseline, alert_producer, alerts_topic, transaction):
     """Records the transaction for each rule, then stores and publishes triggered alerts."""
     account_history.record(transaction)
+    account_baseline.record(transaction)
     window_state.add_transaction("structuring", transaction)
     window_state.add_transaction("smurfing", transaction)
     window_state.add_transaction("mule_fan_in", transaction)
@@ -371,10 +380,15 @@ def evaluate_transaction(conn, window_state, account_history, alert_producer, al
     is_smurfing, smurfing_txns = check_smurfing(window_state, transaction.account_id)
     is_mule_fan_in, mule_fan_in_txns = check_mule_fan_in(window_state, transaction.account_id)
     is_dormant, dormant_txns = check_dormant_activation(account_history, transaction.account_id)
+    is_takeover, takeover_txns = check_account_takeover(account_baseline, transaction.account_id)
     is_structuring = is_structuring and qualifies_structuring(transaction)
     is_smurfing = is_smurfing and qualifies_smurfing(transaction)
     is_mule_fan_in = is_mule_fan_in and qualifies_mule_fan_in(transaction)
     is_dormant = is_dormant and qualifies_dormant_activation(transaction)
+
+    is_takeover = is_takeover and qualifies_account_takeover(
+        transaction, account_baseline.session(transaction.account_id)
+    )
 
     # If it is, insert related information to raw.alerts first, then publish and log them.
     alerts = []
@@ -417,9 +431,24 @@ def evaluate_transaction(conn, window_state, account_history, alert_producer, al
         alerts.append(alert)
         logging.warning(f"Dormant activation rule triggered | account id:{transaction.account_id} | transaction id:{transaction.transaction_id}")
 
+    if is_takeover:
+        alert = write_alert(
+            conn,
+            transaction,
+            account_takeover_rule_id,
+            account_takeover_config["name"],
+            account_takeover_severity,
+            takeover_txns,
+            alert_time,
+            metrics=summarize_account_takeover(account_baseline, transaction.account_id, takeover_txns),
+        )
+        publish_alert(alert_producer, alerts_topic, alert)
+        alerts.append(alert)
+        logging.warning(f"Account takeover rule triggered | account id:{transaction.account_id} | transaction id:{transaction.transaction_id}")
+
     return alerts
 
-def run(consumer, dlq_producer, alert_producer, conn, window_state, account_history, consumer_group, transactions_topic, alerts_topic, dlq_topic, should_stop=lambda: False):
+def run(consumer, dlq_producer, alert_producer, conn, window_state, account_history, account_baseline, consumer_group, transactions_topic, alerts_topic, dlq_topic, should_stop=lambda: False):
     """Consume loop. Runs until should_stop() returns True or KeyboardInterrupt, then flushes the remaining buffer."""
     buffer = [] # Transaction buffer
     last_flush_time = datetime.now()
@@ -444,7 +473,7 @@ def run(consumer, dlq_producer, alert_producer, conn, window_state, account_hist
                 transaction = parse_transaction(msg.value(), dlq_producer, dlq_topic)
                 if transaction is not None:
                     buffer.append(transaction)  # Add transaction to buffer, waiting for flush on batch max size limit or flush interval.
-                    evaluate_transaction(conn, window_state, account_history, alert_producer, alerts_topic, transaction)
+                    evaluate_transaction(conn, window_state, account_history, account_baseline, alert_producer, alerts_topic, transaction)
 
                     partition = msg.partition() # Get partition number from Kafka.
                     messages_processed_by_partition[partition] = messages_processed_by_partition.get(partition, 0) + 1  # Increase per-partition processed message count.
@@ -488,10 +517,11 @@ def main() -> None:
 
     window_state = WindowState(window_config)
     account_history = AccountHistory(dormant_activation_config)
+    account_baseline = AccountBaseline(account_takeover_config)
 
     logging.info("Consumer started")
     try:
-        run(consumer, dlq_producer, alert_producer, conn, window_state, account_history, consumer_group, transactions_topic, alerts_topic, dlq_topic)
+        run(consumer, dlq_producer, alert_producer, conn, window_state, account_history, account_baseline, consumer_group, transactions_topic, alerts_topic, dlq_topic)
     finally:
         conn.close()
         dlq_producer.flush()

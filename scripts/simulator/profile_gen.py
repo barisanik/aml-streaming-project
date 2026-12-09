@@ -26,7 +26,7 @@ import yaml
 from faker import Faker
 
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-from shared.schemas import EntitySegment, IncomeSegment, Profile
+from shared.schemas import EntitySegment, IncomeSegment, Profile, profile_device_id
 
 ### Initial parameters ###
 
@@ -96,8 +96,9 @@ def build_profile(config: dict, rng: random.Random, np_rng: np.random.Generator,
     is_dormant = rng.random() < config["dormant_ratio"]
     last_activity_at = sample_last_activity_at(is_dormant, now, rng)
 
+    account_id = str(uuid.UUID(int=rng.getrandbits(128)))
     return Profile(
-        account_id=str(uuid.UUID(int=rng.getrandbits(128))),  # seeded, not uuid.uuid4()
+        account_id=account_id,
         home_city=location["city"],
         home_country=location["country"],
         income_segment=income_segment,
@@ -108,6 +109,8 @@ def build_profile(config: dict, rng: random.Random, np_rng: np.random.Generator,
         weekly_txn_frequency=weekly_txn_frequency,
         preferred_merchant_categories=preferred_categories,
         last_activity_at=last_activity_at,
+        mobile_device_id=profile_device_id(account_id, "mobile"),
+        web_device_id=profile_device_id(account_id, "web"),
         segment=EntitySegment.INDIVIDUAL,
     )
 

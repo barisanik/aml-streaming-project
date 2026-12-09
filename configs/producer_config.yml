@@ -53,6 +53,19 @@ channel:
     mobile: 0.47
     web: 0.47
  
+account_behavior:
+  new_device_probability: 0.01      # permanent phone change on a normal mobile transaction
+  travel_probability: 0.01          # one-off normal transaction from a foreign country
+  foreign_locations:                # pool for travel and for the takeover origin
+    - { city: "New York", country: "US" }
+    - { city: "Dubai", country: "AE" }
+    - { city: "Singapore", country: "SG" }
+    - { city: "Tokyo", country: "JP" }
+    - { city: "Sao Paulo", country: "BR" }
+    - { city: "Johannesburg", country: "ZA" }
+    - { city: "Sydney", country: "AU" }
+    - { city: "Moscow", country: "RU" }
+
 transaction_type_weights:
   transfer_in: 0.10
   transfer_out: 0.40

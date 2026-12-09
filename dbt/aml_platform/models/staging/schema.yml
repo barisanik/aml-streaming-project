@@ -82,9 +82,9 @@ models:
           - not_null:
               config:
                   where: "inserted_at >= now() - INTERVAL '{{ var(\"lookback_mins\") }} minutes'"
-          - dbt_utils.accepted_range:   # Checks if event time is 2026 or later
+          - dbt_utils.accepted_range:   # Checks if event time is 2025 or later (R-004 backfill uses 2025 dates)
               arguments:
-                min_value: "'2026-01-01'::timestamptz"
+                min_value: "'2025-01-01'::timestamptz"
                 inclusive: true
               config:
                   where: "inserted_at >= now() - INTERVAL '{{ var(\"lookback_mins\") }} minutes'"

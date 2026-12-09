@@ -12,6 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Optional
+from uuid import UUID, uuid5
 from pydantic import BaseModel, Field
 
 
@@ -116,10 +117,15 @@ class ConsumerHeartbeat(BaseModel):
     heartbeat_at: datetime  # wall-clock
 
 
+def profile_device_id(account_id: str, channel: str) -> str:
+    """Derive a profile's default device without consuming simulator randomness."""
+    return "DEV-" + uuid5(UUID(account_id), channel).hex[:16]
+
+
 class Profile(BaseModel):
     """A synthetic customer profile, generated once by profile_gen.py.
 
-    Read by both the producer (to shape realistic transaction generation) and the detection side (profile-deviation rules reuse the same fields, e.g. active hours, average amount, home city).
+    Used by the producer to shape realistic transaction generation.
     """
 
     account_id: str
@@ -133,4 +139,6 @@ class Profile(BaseModel):
     weekly_txn_frequency: float
     preferred_merchant_categories: list[str]
     last_activity_at: datetime  # used to seed dormant-account scenarios
+    mobile_device_id: str
+    web_device_id: str
     segment: EntitySegment = EntitySegment.INDIVIDUAL

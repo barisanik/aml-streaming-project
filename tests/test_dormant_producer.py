@@ -27,6 +27,8 @@ REFERENCE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 def profile(account_id, time_since_activity):
     return {
         "account_id": account_id,
+        "mobile_device_id": f"{account_id}-mobile",
+        "web_device_id": f"{account_id}-web",
         "last_activity_at": (REFERENCE - time_since_activity).isoformat(),
         "home_city": "Istanbul",
         "home_country": "TR",

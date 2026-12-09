@@ -205,6 +205,8 @@ def test_consumer_heartbeat_rejects_non_integer_partition():
 # ── Profile ───────────────────────────────────────────────────────────────
 
 VALID_PROFILE = {
+    "mobile_device_id": "DEV-0000000000000001",
+    "web_device_id": "DEV-0000000000000002",
     "account_id": "22222222-2222-2222-2222-222222222222",
     "home_city": "Istanbul",
     "home_country": "TR",

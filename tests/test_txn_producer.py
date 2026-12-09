@@ -27,6 +27,8 @@ from txn_producer import (
 
 TEST_PROFILE = {
     "account_id": "11111111-1111-1111-1111-111111111111",
+    "mobile_device_id": "DEV-0000000000000001",
+    "web_device_id": "DEV-0000000000000002",
     "home_city": "Istanbul",
     "home_country": "TR",
     "preferred_merchant_categories": ["grocery", "dining"],
@@ -36,6 +38,8 @@ TEST_PROFILE = {
 
 OTHER_PROFILE = {
     "account_id": "22222222-2222-2222-2222-222222222222",
+    "mobile_device_id": "DEV-0000000000000003",
+    "web_device_id": "DEV-0000000000000004",
     "home_city": "London",
     "home_country": "GB",
     "preferred_merchant_categories": ["retail", "travel"],

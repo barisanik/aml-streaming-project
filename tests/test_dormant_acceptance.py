@@ -193,8 +193,6 @@ def test_scenario_rule_map_and_matrix_list_r004():
     matrix = (ROOT / "docs" / "scenario_rule_matrix.md").read_text(encoding="utf-8")
     line = next(l for l in matrix.splitlines() if l.startswith("| dormant_activation"))
     assert "R-004" in line and "Implemented" in line and "Not implemented" not in line
-    ato = next(l for l in matrix.splitlines() if l.startswith("| account_takeover"))
-    assert "Not implemented" in ato
 
 
 def test_detector_has_no_ground_truth_dependency():

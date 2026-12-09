@@ -1,9 +1,12 @@
 # tests/test_profile_gen.py
 
+from hashlib import sha256
+import json
 import sys
 import os
 import random
 from datetime import datetime
+from uuid import UUID, uuid5
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts', 'simulator'))
 
@@ -174,3 +177,20 @@ def test_build_profile_different_seeds_produce_different_output():
     profile_b = build_profile(TEST_CONFIG, rng_b, np_rng_b, FIXED_NOW)
 
     assert profile_a.model_dump() != profile_b.model_dump()
+
+
+def test_device_ids_are_deterministic_and_legacy_profile_fields_are_identical():
+    rng = random.Random(42)
+    np_rng = np.random.default_rng(42)
+    legacy_fields = []
+    for _ in range(10):
+        profile = build_profile(TEST_CONFIG, rng, np_rng, FIXED_NOW)
+        account_uuid = UUID(profile.account_id)
+        assert profile.mobile_device_id == "DEV-" + uuid5(account_uuid, "mobile").hex[:16]
+        assert profile.web_device_id == "DEV-" + uuid5(account_uuid, "web").hex[:16]
+        assert profile.mobile_device_id != profile.web_device_id
+        legacy_fields.append(profile.model_dump(mode="json", exclude={"mobile_device_id", "web_device_id"}))
+
+    # Fingerprint of the same seeded profiles before device fields were added.
+    serialized = json.dumps(legacy_fields, ensure_ascii=False).encode("utf-8")
+    assert sha256(serialized).hexdigest() == "bd83b76595ff632e1aa16d38a3fd0de7bf03c057b0d8fcdf908ef2628cea4dfc"

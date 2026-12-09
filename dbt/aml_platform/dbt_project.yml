@@ -21,6 +21,7 @@ vars:
     R-002: 1
     R-003: 3
     R-004: 1
+    R-005: 3
   risk_default_rule_weight: 1    # rules missing from risk_rule_weights
   risk_severity_weights:
     low: 1

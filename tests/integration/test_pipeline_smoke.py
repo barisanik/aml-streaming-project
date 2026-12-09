@@ -141,6 +141,7 @@ def replay_rules_in_memory(payloads):
     """Expected (transaction_id, rule_id) pairs from replaying the produced payloads."""
     window_state = WindowState(txn_consumer.window_config)
     account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
+    account_baseline = txn_consumer.AccountBaseline(txn_consumer.account_takeover_config)
     checks = (
         (txn_consumer.structuring_rule_id, txn_consumer.check_structuring, txn_consumer.qualifies_structuring),
         (txn_consumer.smurfing_rule_id, txn_consumer.check_smurfing, txn_consumer.qualifies_smurfing),
@@ -163,6 +164,12 @@ def replay_rules_in_memory(payloads):
             and txn_consumer.check_dormant_activation(account_history, transaction.account_id)[0]
         ):
             expected.add((transaction.transaction_id, txn_consumer.dormant_activation_rule_id))
+        account_baseline.record(transaction)
+        is_takeover, _ = txn_consumer.check_account_takeover(account_baseline, transaction.account_id)
+        if is_takeover and txn_consumer.qualifies_account_takeover(
+            transaction, account_baseline.session(transaction.account_id),
+        ):
+            expected.add((transaction.transaction_id, txn_consumer.account_takeover_rule_id))
     return expected
 
 
@@ -189,6 +196,7 @@ def start_consumer(group_id, done):
             txn_consumer.run(
                 consumer, dlq_producer, alert_producer, conn, WindowState(txn_consumer.window_config),
                 txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
+                txn_consumer.AccountBaseline(txn_consumer.account_takeover_config),
                 group_id, TOPICS["transactions"], TOPICS["alerts"], TOPICS["dlq"], should_stop=should_stop,
             )
         finally:

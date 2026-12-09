@@ -61,6 +61,11 @@ dormant_activation_min_amount = Decimal(str(dormant_activation["min_amount"]))
 dormant_activation_max_amount = Decimal(str(dormant_activation["max_amount"]))
 dormant_activation_min_total = Decimal(str(dormant_activation["min_total_amount"]))
 
+# Account takeover
+account_takeover = scenario_types["account_takeover"]
+account_takeover_min_amount = Decimal(str(account_takeover["min_amount"]))
+account_takeover_spike_multiplier = Decimal(str(account_takeover["spike_multiplier"]))
+
 ## QUALIFYING TRANSACTIONS
 # A transaction qualifies for a rule when the rule counts it in its window.
 # The consumer raises an alert only when the incoming transaction itself qualifies,
@@ -89,6 +94,17 @@ def qualifies_dormant_activation(transaction):
     return (
         transaction.txn_type.value == dormant_activation["forced_txn_type"]
         and dormant_activation_min_amount <= transaction.amount <= dormant_activation_max_amount
+    )
+
+def qualifies_account_takeover(transaction, session):
+    """High outgoing transfer from the device that opened the session."""
+    return (
+        transaction.txn_type == account_takeover["forced_txn_type"]
+        and transaction.device_id == session.device_id
+        and transaction.amount >= max(
+            account_takeover_min_amount,
+            account_takeover_spike_multiplier * session.baseline_mean,
+        )
     )
 
 def check_structuring(window_state, account_id):
@@ -204,5 +220,39 @@ def summarize_dormant_activation(account_history, account_id, transactions):
         "thresholds": {
             key: dormant_activation[key]
             for key in ("min_dormant_days", "min_amount", "max_amount", "min_count", "min_total_amount")
+        },
+    }
+
+
+def check_account_takeover(account_baseline, account_id):
+    """Check for a series of high transfers in an open takeover session."""
+    session = account_baseline.session(account_id)
+    if session is None:
+        return False, []
+
+    filtered_transactions = [
+        transaction for transaction in session.transactions
+        if qualifies_account_takeover(transaction, session)
+    ]
+    return len(filtered_transactions) >= account_takeover["min_count"], filtered_transactions
+
+
+def summarize_account_takeover(account_baseline, account_id, transactions):
+    """Build a JSON-serializable summary of a triggered takeover session."""
+    session = account_baseline.session(account_id)
+    return {
+        "qualifying_transaction_count": len(transactions),
+        "total_amount": str(sum(transaction.amount for transaction in transactions)),
+        "baseline_mean_amount": str(session.baseline_mean),
+        "new_device_id": session.device_id,
+        "new_country": session.country,
+        "known_device_count": session.known_device_count,
+        "known_countries": session.known_countries,
+        "session_start": session.start_time.isoformat(),
+        "window_start": min(transaction.event_time for transaction in transactions).isoformat(),
+        "window_end": max(transaction.event_time for transaction in transactions).isoformat(),
+        "thresholds": {
+            key: account_takeover[key]
+            for key in ("learning_txn_count", "spike_multiplier", "min_amount", "min_count")
         },
     }

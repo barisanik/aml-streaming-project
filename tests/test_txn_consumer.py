@@ -370,6 +370,7 @@ def test_evaluate_transaction_writes_alert_to_db_before_publishing():
     calls = MagicMock()
     window_state = txn_consumer.WindowState(txn_consumer.window_config)
     account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
+    account_baseline = txn_consumer.AccountBaseline(txn_consumer.account_takeover_config)
 
     with patch('txn_consumer.execute_values', side_effect=lambda *a, **k: calls.db_write()), \
          patch('txn_consumer.logging.warning'):
@@ -377,7 +378,7 @@ def test_evaluate_transaction_writes_alert_to_db_before_publishing():
         alerts = []
         for transaction in build_structuring_series():
             alerts = txn_consumer.evaluate_transaction(
-                MagicMock(), window_state, account_history, calls.producer, "alerts", transaction,
+                MagicMock(), window_state, account_history, account_baseline, calls.producer, "alerts", transaction,
             )
 
     assert [a.rule_id for a in alerts] == ["R-001"]
@@ -387,11 +388,12 @@ def test_evaluate_transaction_writes_alert_to_db_before_publishing():
 def test_evaluate_transaction_returns_no_alert_below_threshold():
     window_state = txn_consumer.WindowState(txn_consumer.window_config)
     account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
+    account_baseline = txn_consumer.AccountBaseline(txn_consumer.account_takeover_config)
     producer = MagicMock()
 
     with patch('txn_consumer.execute_values') as mock_execute_values:
         alerts = txn_consumer.evaluate_transaction(
-            MagicMock(), window_state, account_history, producer, "alerts", build_transaction(),
+            MagicMock(), window_state, account_history, account_baseline, producer, "alerts", build_transaction(),
         )
 
     assert alerts == []
@@ -401,10 +403,11 @@ def test_evaluate_transaction_returns_no_alert_below_threshold():
 def evaluate_series(window_state, transactions):
     """Runs transactions through evaluate_transaction and returns the alerts of each one."""
     account_history = txn_consumer.AccountHistory(txn_consumer.dormant_activation_config)
+    account_baseline = txn_consumer.AccountBaseline(txn_consumer.account_takeover_config)
     with patch('txn_consumer.execute_values'), patch('txn_consumer.logging.warning'):
         return [
             txn_consumer.evaluate_transaction(
-                MagicMock(), window_state, account_history, MagicMock(), "alerts", transaction,
+                MagicMock(), window_state, account_history, account_baseline, MagicMock(), "alerts", transaction,
             )
             for transaction in transactions
         ]
@@ -488,6 +491,7 @@ def run_with_messages(messages, poll_count):
             consumer, dlq_producer, MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
             txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
+            txn_consumer.AccountBaseline(txn_consumer.account_takeover_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=lambda: next(polls) >= poll_count,
         )
@@ -527,6 +531,7 @@ def test_run_flushes_on_idle_poll_without_waiting_for_next_message():
             consumer, MagicMock(), MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
             txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
+            txn_consumer.AccountBaseline(txn_consumer.account_takeover_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=stop,
         )
@@ -558,6 +563,7 @@ def test_run_writes_final_heartbeat_after_final_commit_on_shutdown():
             consumer, MagicMock(), MagicMock(), MagicMock(),
             txn_consumer.WindowState(txn_consumer.window_config),
             txn_consumer.AccountHistory(txn_consumer.dormant_activation_config),
+            txn_consumer.AccountBaseline(txn_consumer.account_takeover_config),
             "test_group", "transactions", "alerts", "transactions.dlq",
             should_stop=lambda: next(polls) >= 1,
         )

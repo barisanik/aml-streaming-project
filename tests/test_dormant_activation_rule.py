@@ -111,6 +111,7 @@ def test_summary_uses_qualifying_transaction_range_and_all_thresholds():
 
 def test_consumer_persists_qualified_alerts_before_publishing():
     history = AccountHistory(CONFIG)
+    baseline = txn_consumer.AccountBaseline(txn_consumer.account_takeover_config)
     window = txn_consumer.WindowState(txn_consumer.window_config)
     previous = transaction("previous", PREVIOUS)
     transfers = transfer_series(["4000.00"] * 5)
@@ -123,7 +124,7 @@ def test_consumer_persists_qualified_alerts_before_publishing():
 
     with patch.object(txn_consumer, "execute_values", calls.db_write):
         alerts_by_transaction = [
-            txn_consumer.evaluate_transaction(conn, window, history, producer, "alerts", item)
+            txn_consumer.evaluate_transaction(conn, window, history, baseline, producer, "alerts", item)
             for item in transactions
         ]
 
