@@ -108,9 +108,36 @@ def build_dormant_pool(profiles, min_dormant_days):
         if reference_time - event_time > min_gap
     }
 
+def load_transaction_type_channels(producer_config: dict) -> dict[str, tuple[str, ...]]:
+    """Validate the txn_type -> allowed channels mapping and return it in Channel enum order."""
+    mapping = producer_config.get("transaction_type_channels")
+    if not isinstance(mapping, dict):
+        raise ValueError("transaction_type_channels must be a mapping of txn_type to channel lists")
+    txn_types = [t.value for t in TxnType]
+    channel_order = [c.value for c in Channel]
+    missing = [t for t in txn_types if t not in mapping]
+    unknown = [t for t in mapping if t not in txn_types]
+    if missing or unknown:
+        raise ValueError(f"transaction_type_channels must cover every TxnType | missing={missing} unknown={unknown}")
+    allowed = {}
+    for txn_type in txn_types:
+        channels = mapping[txn_type]
+        if not isinstance(channels, list) or not channels:
+            raise ValueError(f"transaction_type_channels[{txn_type}] must be a non-empty list")
+        invalid = [c for c in channels if c not in channel_order]
+        if invalid:
+            raise ValueError(f"transaction_type_channels[{txn_type}] has invalid channels: {invalid}")
+        allowed[txn_type] = tuple(c for c in channel_order if c in channels)
+    return allowed
+
 ## CONFIGS
 config = load_config(CONFIG_PATH)
 scenario = load_config(SCN_CONFIG_PATH)
+transaction_type_channels = load_transaction_type_channels(config)
+TAKEOVER_CHANNELS = (Channel.MOBILE.value, Channel.WEB.value)
+_takeover_txn_type = scenario["scenario_types"][ACCOUNT_TAKEOVER]["forced_txn_type"]
+if not set(TAKEOVER_CHANNELS) <= set(transaction_type_channels[_takeover_txn_type]):
+    raise ValueError(f"transaction_type_channels[{_takeover_txn_type}] must allow mobile and web for account takeover")
 scenario_types = scenario["scenario_types"]
 max_active_scenarios = scenario["max_active_scenarios"]
 profiles = load_profiles(PROFILES_PATH)
@@ -370,7 +397,7 @@ def create_scenario(current_sim_time, customer_profile, scenario_type):
         account_baseline = account_baselines[customer_profile["account_id"]]
         scenario_data["takeover_device_id"] = new_device_id(customer_profile)
         scenario_data["takeover_location"] = behavior_rng.choice(unvisited_locations(customer_profile))
-        scenario_data["takeover_channel"] = behavior_rng.choice((Channel.MOBILE.value, Channel.WEB.value))
+        scenario_data["takeover_channel"] = behavior_rng.choice(TAKEOVER_CHANNELS)
         scenario_data["takeover_amounts"] = plan_takeover_amounts(
             scenario_type, baseline_mean(account_baseline), series_length,
         )
@@ -408,6 +435,15 @@ def get_forced_values(scenario_details):
 
     return rules["forced_txn_type"], amount
 
+def choose_channel(txn_type, event_time):
+    """Draw a channel allowed for txn_type, using the time band weights restricted to the allowed channels."""
+    allowed = transaction_type_channels[txn_type]
+    band_weights = config["channel"][get_time_band(event_time)]
+    weights = [band_weights[c] for c in allowed]
+    if sum(weights) <= 0:
+        weights = [1] * len(allowed)    # no allowed channel is weighted in this band: split evenly
+    return random.choices(allowed, weights=weights)[0]
+
 def create_transaction_event(current_sim_time, customer_profile, is_poisoned, scenario_details, conn, *, event_time=None):
     """Create transaction event with details. Logs every event and save scenario related transactions to public.answer_key table."""
 
@@ -432,15 +468,14 @@ def create_transaction_event(current_sim_time, customer_profile, is_poisoned, sc
         location = scenario_details["takeover_location"]
         city, country = location["city"], location["country"]
     else:
-        txn_type_order = [t.value for t in TxnType]
-        txn_type_probabilities = [config["transaction_type_weights"][t] for t in txn_type_order]
-        txn_type = random.choices(txn_type_order, weights=txn_type_probabilities)[0]
-
-        # Channel weights vary by the simulated time of day.
-        channel_order = [c.value for c in Channel]
-        time_band = get_time_band(event_time)
-        time_band_probabilities = [config["channel"][time_band][c] for c in channel_order]
-        channel = random.choices(channel_order, weights=time_band_probabilities)[0]
+        if is_poisoned:
+            # Scenario type is fixed up front so the channel is compatible with it.
+            txn_type = scenario_details["rules"]["forced_txn_type"]
+        else:
+            txn_type_order = [t.value for t in TxnType]
+            txn_type_probabilities = [config["transaction_type_weights"][t] for t in txn_type_order]
+            txn_type = random.choices(txn_type_order, weights=txn_type_probabilities)[0]
+        channel = choose_channel(txn_type, event_time)
         amount = np.random.lognormal(mean=customer_profile["avg_amount_mu"], sigma=customer_profile["avg_amount_sigma"])
 
         device_id = None

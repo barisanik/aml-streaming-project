@@ -53,6 +53,10 @@ def set_channel(monkeypatch, channel):
     for band in txn_producer.config["channel"].values():
         for name in band:
             monkeypatch.setitem(band, name, int(name == channel))
+    # Only types allowed on this channel can be drawn, so the forced channel is always reachable.
+    weights = txn_producer.config["transaction_type_weights"]
+    for txn_type, channels in txn_producer.transaction_type_channels.items():
+        monkeypatch.setitem(weights, txn_type, int(channel in channels))
 
 
 def payloads():

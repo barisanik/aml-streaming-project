@@ -73,6 +73,16 @@ transaction_type_weights:
   cash_deposit: 0.10
   cash_withdrawal: 0.15
 
+transaction_type_channels:
+  # Allowed channels per txn_type. Organic and scenario transactions draw the type first, then the channel
+  # from the time band weights restricted to these channels (renormalized; equal split if they sum to 0).
+  # Must cover every TxnType in shared/schemas.py and use only Channel values; checked at load time.
+  transfer_in: [mobile, web, branch]
+  transfer_out: [mobile, web, branch]   # account takeover draws mobile/web, so both must stay allowed
+  card_payment: [mobile, web]           # no POS channel; card payments are online
+  cash_deposit: [atm, branch]
+  cash_withdrawal: [atm, branch]
+
 topics:
   transactions_topic: "transactions"   # Redpanda topic name
   transactions_partitions: 3
