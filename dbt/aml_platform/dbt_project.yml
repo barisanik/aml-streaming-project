@@ -44,4 +44,4 @@ models:
     marts:
       +materialized: table
       +grants:
-        select: ['app_grafana']   # Grafana reads only aggregated marts, never row level answer key data
+        select: ['app_grafana']   # Grafana reads marts only, never answer key or scenario data (mart_account_timeline is row level but holds no ground truth)

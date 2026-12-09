@@ -19,11 +19,29 @@
     Rebuilt in full on every run because each row depends on the account's whole history.
 */
 
-WITH alerts_per_transaction AS (
+WITH ranked_alerts AS (
+    SELECT
+        transaction_id,
+        rule_id,
+        rule_name,
+        severity,
+        alert_time,
+        ROW_NUMBER() OVER (
+            PARTITION BY transaction_id, rule_id
+            ORDER BY alert_time, rule_name
+        ) AS rule_occurrence
+    FROM {{ ref('stg_alerts') }}
+),
+
+alerts_per_transaction AS (
     SELECT
         transaction_id,
         COUNT(*)                                                    AS alert_count,
-        STRING_AGG(DISTINCT rule_id, ',' ORDER BY rule_id)          AS alert_rule_ids,
+        -- Keep one ID/name pair per rule even when replays add alert rows.
+        STRING_AGG(rule_id, ',' ORDER BY rule_id)
+            FILTER (WHERE rule_occurrence = 1)                      AS alert_rule_ids,
+        STRING_AGG(rule_name, ',' ORDER BY rule_id)
+            FILTER (WHERE rule_occurrence = 1)                      AS alert_rule_names,
         MAX(
             CASE severity
                 WHEN 'low' THEN 1
@@ -32,7 +50,7 @@ WITH alerts_per_transaction AS (
             END
         )                                                           AS max_severity_rank,
         MIN(alert_time)                                             AS first_alert_time
-    FROM {{ ref('stg_alerts') }}
+    FROM ranked_alerts
     GROUP BY transaction_id
 ),
 
@@ -115,6 +133,7 @@ SELECT
     (s.account_txn_seq > 1 AND s.country_occurrence = 1)            AS is_new_country,
     COALESCE(a.alert_count, 0)                                      AS alert_count,
     a.alert_rule_ids,
+    a.alert_rule_names,
     CASE a.max_severity_rank
         WHEN 1 THEN 'low'
         WHEN 2 THEN 'medium'

@@ -263,6 +263,10 @@ models:
                 min_value: 0
       - name: alert_rule_ids
         description: Distinct rule ids that fired on this transaction, sorted and comma separated (e.g. "R-004,R-005").
+      - name: alert_rule_names
+        description: >
+          Comma-separated rule names in the same order as alert_rule_ids. Each name comes from the
+          earliest alert for that rule on this transaction. NULL for transactions without alerts.
       - name: alert_max_severity
         description: Highest alert severity on this transaction.
         tests:

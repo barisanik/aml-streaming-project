@@ -1,0 +1,1354 @@
+{
+  "uid": "aml-account-detail",
+  "title": "AML Account Detail",
+  "description": "Full transaction and alert history for the selected account. event_time is simulated. first_alert_time is real wall-clock time.",
+  "tags": [
+    "aml",
+    "account"
+  ],
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "hidden": true
+  },
+  "schemaVersion": 39,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "account_search",
+        "label": "Account search (optional)",
+        "type": "textbox",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "aml-postgres"
+        },
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "hide": 0,
+        "description": "Search by UUID prefix or label text, including rule IDs. Leave blank to list accounts with alerts."
+      },
+      {
+        "name": "account_id",
+        "label": "Account",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "aml-postgres"
+        },
+        "query": "WITH accounts AS (\n    SELECT account_id,\n           MAX(country) FILTER (WHERE account_txn_seq = 1) AS first_country,\n           BOOL_OR(is_alert_transaction) AS has_alert,\n           STRING_AGG(DISTINCT rule_id, ',' ORDER BY rule_id) AS rule_ids\n    FROM analytics.mart_account_timeline\n    LEFT JOIN LATERAL UNNEST(STRING_TO_ARRAY(alert_rule_ids, ',')) AS rules(rule_id) ON TRUE\n    GROUP BY account_id\n),\naccount_labels AS (\n    SELECT account_id, has_alert, COALESCE(first_country, 'Unknown') AS country_key,\n           COALESCE(first_country, 'Unknown') || '-' ||\n           LPAD(ROW_NUMBER() OVER (PARTITION BY first_country ORDER BY account_id::text)::text, 4, '0') ||\n           ' (' || LEFT(account_id::text, 8) || ')' ||\n           COALESCE(' ' || rule_ids, '') AS label\n    FROM accounts\n)\nSELECT label AS __text, account_id::text AS __value\nFROM account_labels\nWHERE CASE\n    WHEN ${account_search:sqlstring} = '' THEN has_alert\n    ELSE label ILIKE '%' || ${account_search:sqlstring} || '%'\n         OR account_id::text LIKE ${account_search:sqlstring} || '%'\nEND\nORDER BY country_key COLLATE \"C\", label COLLATE \"C\", account_id\nLIMIT 500",
+        "definition": "WITH accounts AS (\n    SELECT account_id,\n           MAX(country) FILTER (WHERE account_txn_seq = 1) AS first_country,\n           BOOL_OR(is_alert_transaction) AS has_alert,\n           STRING_AGG(DISTINCT rule_id, ',' ORDER BY rule_id) AS rule_ids\n    FROM analytics.mart_account_timeline\n    LEFT JOIN LATERAL UNNEST(STRING_TO_ARRAY(alert_rule_ids, ',')) AS rules(rule_id) ON TRUE\n    GROUP BY account_id\n),\naccount_labels AS (\n    SELECT account_id, has_alert, COALESCE(first_country, 'Unknown') AS country_key,\n           COALESCE(first_country, 'Unknown') || '-' ||\n           LPAD(ROW_NUMBER() OVER (PARTITION BY first_country ORDER BY account_id::text)::text, 4, '0') ||\n           ' (' || LEFT(account_id::text, 8) || ')' ||\n           COALESCE(' ' || rule_ids, '') AS label\n    FROM accounts\n)\nSELECT label AS __text, account_id::text AS __value\nFROM account_labels\nWHERE CASE\n    WHEN ${account_search:sqlstring} = '' THEN has_alert\n    ELSE label ILIKE '%' || ${account_search:sqlstring} || '%'\n         OR account_id::text LIKE ${account_search:sqlstring} || '%'\nEND\nORDER BY country_key COLLATE \"C\", label COLLATE \"C\", account_id\nLIMIT 500",
+        "refresh": 1,
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "includeAll": false,
+        "multi": false,
+        "allowCustomValue": false,
+        "hide": 0,
+        "description": "Country sequence numbers can shift as accounts are added. The UUID prefix helps identify the same account when its sequence changes."
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Transactions",
+      "description": "Transaction count over the account's full history. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS \"Transactions\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Alert transactions",
+      "description": "Transactions that triggered one or more alerts. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 3,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS \"Alert transactions\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid AND is_alert_transaction"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Distinct rules",
+      "description": "Unique rules triggered across all alert transactions. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(DISTINCT rule_id) AS \"Distinct rules\"\nFROM analytics.mart_account_timeline\nCROSS JOIN LATERAL UNNEST(STRING_TO_ARRAY(alert_rule_ids, ',')) AS rules(rule_id)\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid AND is_alert_transaction"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "First txn",
+      "description": "Earliest event_time on the simulated clock (UTC). event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT MIN(event_time) AS \"First txn (simulated)\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^First txn \\(simulated\\)$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Last txn",
+      "description": "Latest event_time on the simulated clock (UTC). event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 13,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT MAX(event_time) AS \"Last txn (simulated)\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Last txn \\(simulated\\)$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Longest gap",
+      "description": "Longest gap in simulated days between consecutive transactions. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 17,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT MAX(days_since_previous_txn) AS \"Longest gap\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: days",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Risk band / score",
+      "description": "Risk band and score from the risk mart's simulated lookback window. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(\n    (SELECT risk_band || ' / ' || risk_score::text\n     FROM analytics.mart_account_risk_score\n     WHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid),\n    'n/a'\n) AS \"Risk band and score\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "string",
+          "noValue": "n/a",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Risk band and score$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 8,
+      "type": "barchart",
+      "title": "Amount by transaction order",
+      "description": "Transactions are ordered by account_txn_seq. Amounts may be in different currencies and are shown as recorded. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT account_txn_seq::text AS \"Seq\",\n       CASE WHEN is_alert_transaction THEN amount END AS \"Alert transaction\",\n       CASE WHEN NOT is_alert_transaction THEN amount END AS \"Normal transaction\"\nFROM analytics.mart_account_timeline AS timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nORDER BY timeline.account_txn_seq"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 85
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alert transaction"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Normal transaction"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "Seq",
+        "orientation": "vertical",
+        "stacking": "normal",
+        "showValue": "never",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Timeline",
+      "description": "Full transaction history ordered by account_txn_seq, including gaps, device and location changes, and triggered rules. event_time is simulated. Each rule raises one alert per transaction when the consumer processes it, so real-clock times can differ by seconds even for the same rule. first_alert_time is the earliest real-clock alert time for that transaction.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT account_txn_seq AS \"Seq\",\n       event_time AS \"Event time (simulated)\",\n       txn_type AS \"Transaction type\",\n       channel AS \"Channel\",\n       amount AS \"Amount\",\n       currency AS \"Currency\",\n       city AS \"City\",\n       country AS \"Country\",\n       device_id AS \"Device\",\n       previous_device_id AS \"Previous device\",\n       days_since_previous_txn AS \"Days since previous txn\",\n       device_changed AS \"Device changed\",\n       is_new_device AS \"New device\",\n       city_changed AS \"City changed\",\n       country_changed AS \"Country changed\",\n       is_new_country AS \"New country\",\n       (\n           SELECT STRING_AGG(\n               CONCAT_WS(' ', rule_id,\n                   INITCAP(LEFT(rule_name, 1)) || REPLACE(LOWER(SUBSTRING(rule_name FROM 2)), '_', ' ')),\n               ', ' ORDER BY rule_order\n           )\n           FROM UNNEST(STRING_TO_ARRAY(timeline.alert_rule_ids, ','), STRING_TO_ARRAY(timeline.alert_rule_names, ','))\n                WITH ORDINALITY AS rules(rule_id, rule_name, rule_order)\n       ) AS \"Rule\",\n       alert_max_severity AS \"Severity\",\n       first_alert_time AS \"First alert time (real clock)\"\nFROM analytics.mart_account_timeline AS timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nORDER BY account_txn_seq"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event time (simulated)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First alert time (real clock)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 250
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Severity"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "low": {
+                        "text": "low",
+                        "color": "yellow",
+                        "index": 0
+                      },
+                      "medium": {
+                        "text": "medium",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "high": {
+                        "text": "high",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^New (device|country)$/"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "true",
+                      "result": {
+                        "text": "true",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "false",
+                      "result": {
+                        "text": "false",
+                        "color": "transparent",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Transaction type"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days since previous txn"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "New device"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "New country"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rule"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Device"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 185
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Previous device"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 185
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Device changed"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "City changed"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Country changed"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Amount"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Seq",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Alerts for this account",
+      "description": "Transactions that raised alerts, with triggered rules and the account context at each transaction. event_time is simulated. Each rule raises one alert per transaction when the consumer processes it, so real-clock times can differ by seconds even for the same rule. first_alert_time is the earliest real-clock alert time for that transaction.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT (\n           SELECT STRING_AGG(\n               CONCAT_WS(' ', rule_id,\n                   INITCAP(LEFT(rule_name, 1)) || REPLACE(LOWER(SUBSTRING(rule_name FROM 2)), '_', ' ')),\n               ', ' ORDER BY rule_order\n           )\n           FROM UNNEST(STRING_TO_ARRAY(timeline.alert_rule_ids, ','), STRING_TO_ARRAY(timeline.alert_rule_names, ','))\n                WITH ORDINALITY AS rules(rule_id, rule_name, rule_order)\n       ) AS \"Rule\",\n       alert_max_severity AS \"Severity\",\n       alert_count AS \"Alert count\",\n       event_time AS \"Event time (simulated)\",\n       first_alert_time AS \"First alert time (real clock)\",\n       txn_type AS \"Transaction type\",\n       channel AS \"Channel\",\n       amount AS \"Amount\",\n       currency AS \"Currency\",\n       country AS \"Country\",\n       is_new_device AS \"New device\",\n       is_new_country AS \"New country\",\n       days_since_previous_txn AS \"Days since previous txn\"\nFROM analytics.mart_account_timeline AS timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid AND is_alert_transaction\nORDER BY account_txn_seq"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event time (simulated)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First alert time (real clock)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 250
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Severity"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "low": {
+                        "text": "low",
+                        "color": "yellow",
+                        "index": 0
+                      },
+                      "medium": {
+                        "text": "medium",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "high": {
+                        "text": "high",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^New (device|country)$/"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "true",
+                      "result": {
+                        "text": "true",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "false",
+                      "result": {
+                        "text": "false",
+                        "color": "transparent",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Transaction type"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days since previous txn"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "New device"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "New country"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rule"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alert count"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Amount"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Currency"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 11,
+      "type": "piechart",
+      "title": "Channel mix",
+      "description": "Transaction counts by channel over the account's full history. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT channel AS \"Channel\", COUNT(*) AS \"Transaction count\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nGROUP BY channel\nORDER BY \"Transaction count\" DESC, channel"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "pie",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Transaction count$/",
+          "values": true
+        },
+        "displayLabels": [
+          "percent"
+        ],
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "values": [
+            "value"
+          ]
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "piechart",
+      "title": "Transaction type mix",
+      "description": "Transaction counts by type over the account's full history. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT txn_type AS \"Transaction type\", COUNT(*) AS \"Transaction count\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nGROUP BY txn_type\nORDER BY \"Transaction count\" DESC, txn_type"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "pie",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Transaction count$/",
+          "values": true
+        },
+        "displayLabels": [
+          "percent"
+        ],
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "values": [
+            "value"
+          ]
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Countries and devices seen",
+      "description": "First transaction sequence and total transactions for each country and device. event_time is simulated. first_alert_time is real wall-clock time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "aml-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aml-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT 'country' AS \"Kind\", country AS \"Value\",\n       MIN(account_txn_seq) AS \"First seen at txn #\", COUNT(*) AS \"Transaction count\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nGROUP BY country\nUNION ALL\nSELECT 'device' AS \"Kind\", COALESCE(device_id, '(none: atm/branch)') AS \"Value\",\n       MIN(account_txn_seq) AS \"First seen at txn #\", COUNT(*) AS \"Transaction count\"\nFROM analytics.mart_account_timeline\nWHERE account_id = NULLIF(${account_id:sqlstring}, '')::uuid\nGROUP BY COALESCE(device_id, '(none: atm/branch)')\nORDER BY \"Kind\", \"First seen at txn #\", \"Value\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 185
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First seen at txn #"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Transaction count"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}
