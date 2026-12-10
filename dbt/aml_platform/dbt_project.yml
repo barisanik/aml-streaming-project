@@ -39,9 +39,26 @@ models:
   aml_platform:
     staging:
       +materialized: incremental
+      stg_answer_key:
+        +grants:
+          select: ['app_analyst']
     intermediate:
       +materialized: table
+      int_scenario_detection:
+        +grants:
+          select: ['app_analyst']
+      int_alert_evaluation:
+        +grants:
+          select: ['app_analyst']
     marts:
       +materialized: table
+      # Grafana reads analytics marts, including aggregate detection performance.
+      # The row-level scenario and alert evaluation models are available to the analyst.
       +grants:
-        select: ['app_grafana']   # Grafana reads marts only, never answer key or scenario data (mart_account_timeline is row level but holds no ground truth)
+        select: ['app_grafana']
+      mart_detection_performance:
+        +grants:
+          +select: ['app_analyst']
+      mart_account_timeline:
+        +grants:
+          +select: ['app_analyst']

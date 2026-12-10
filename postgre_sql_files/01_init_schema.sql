@@ -125,6 +125,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_grafana') THEN
         CREATE ROLE app_grafana LOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_analyst') THEN
+        CREATE ROLE app_analyst LOGIN;
+    END IF;
 END $$;
 
 /*  =========================================================
@@ -160,3 +163,7 @@ REVOKE ALL ON public.answer_key FROM app_grafana;
 GRANT USAGE ON SCHEMA analytics TO app_grafana;
 -- analytics schema permission for app_dbt user.
 GRANT USAGE, CREATE ON SCHEMA analytics TO app_dbt;
+
+-- app_analyst reads only the analytics models granted by dbt.
+GRANT USAGE ON SCHEMA analytics TO app_analyst;
+REVOKE ALL ON public.answer_key FROM app_analyst;

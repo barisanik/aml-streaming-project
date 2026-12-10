@@ -12,6 +12,7 @@
     - APP_NOTIFIER_DB_PASSWORD
     - APP_DBT_DB_PASSWORD
     - APP_GRAFANA_DB_PASSWORD
+    - APP_ANALYST_DB_PASSWORD
 # ============================================================================ #
 """
 
@@ -59,7 +60,7 @@ try:
     conn.autocommit = True
     cur = conn.cursor()
 
-    roles = ["app_producer", "app_consumer", "app_notifier", "app_dbt", "app_grafana"]
+    roles = ["app_producer", "app_consumer", "app_notifier", "app_dbt", "app_grafana", "app_analyst"]
 
     for role in roles:
         pw = os.environ[f"{role.upper()}_DB_PASSWORD"]
