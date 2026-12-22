@@ -1,6 +1,7 @@
 """Run from the repository root with Streamlit."""
 
 from functools import partial
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import psycopg2
@@ -86,44 +87,58 @@ TIMELINE_CHECKBOX_COLUMNS = ["device_changed", "is_new_device", "city_changed", 
 SIMULATED_TIME_TITLE = "Event Time (Simulated)"
 DATETIME_FORMAT = "YYYY-MM-DD HH:mm:ss"
 TIME_TEXT_FORMAT = "%Y-%m-%d %H:%M:%S"
+DEFAULT_TIMEZONE = "Europe/Istanbul"
 
 
-def utc_datetime_column(label: str):
-    """Show stored UTC instants as UTC to the second, without an offset suffix."""
-    return st.column_config.DatetimeColumn(label, format=DATETIME_FORMAT, timezone="UTC")
+def local_timezone() -> str:
+    """Return the browser's time zone, as used by the chart axes, or the default when it is missing or unknown."""
+    name = st.context.timezone
+    try:
+        return ZoneInfo(name).key if name else DEFAULT_TIMEZONE
+    except (KeyError, ValueError, OSError):
+        return DEFAULT_TIMEZONE
 
 
-SCENARIO_COLUMNS = {
-    "status": "Status",
-    "scenario_type": "Scenario Type",
-    "expected_rule_id": "Expected Rule",
-    "is_evaluable": "Evaluable",
-    "is_detected": "Detected (Strict)",
-    "is_detected_related": "Detected (Related)",
-    "injected_transaction_count": "Injected Transactions",
-    "stored_transaction_count": "Stored Transactions",
-    "first_injected_at": utc_datetime_column("First Injection (Simulated)"),
-    "last_injected_at": utc_datetime_column("Last Injection (Simulated)"),
-    "first_alert_time": utc_datetime_column("First Alert Time (Real Clock)"),
-    "first_detection_latency_ms": "First Trigger Latency (ms)",
-    "scenario_id": "Scenario ID",
-    "account_id": "Account ID",
-}
-ALERT_COLUMNS = {
-    "evaluation_label": "Evaluation Label",
-    "rule_id": "Rule",
-    "rule_name": "Rule Name",
-    "severity": "Severity",
-    "is_first_trigger": "First Trigger",
-    # Explicit so styled tables use it too instead of the Styler text with offset and microseconds.
-    "event_time": utc_datetime_column(SIMULATED_TIME_TITLE),
-    "alert_time": utc_datetime_column("Alert Time (Real Clock)"),
-    "detection_latency_ms": "Trigger Latency (ms)",
-    "matched_scenario_id": "Matched Scenario ID",
-    "account_id": "Account ID",
-    "transaction_id": "Transaction ID",
-    "alert_id": "Alert ID",
-}
+def local_datetime_column(label: str):
+    """Show stored instants in local time to the second, without an offset suffix."""
+    return st.column_config.DatetimeColumn(label, format=DATETIME_FORMAT, timezone=local_timezone())
+
+
+def scenario_columns() -> dict:
+    return {
+        "status": "Status",
+        "scenario_type": "Scenario Type",
+        "expected_rule_id": "Expected Rule",
+        "is_evaluable": "Evaluable",
+        "is_detected": "Detected (Strict)",
+        "is_detected_related": "Detected (Related)",
+        "injected_transaction_count": "Injected Transactions",
+        "stored_transaction_count": "Stored Transactions",
+        "first_injected_at": local_datetime_column("First Injection (Simulated)"),
+        "last_injected_at": local_datetime_column("Last Injection (Simulated)"),
+        "first_alert_time": local_datetime_column("First Alert Time (Real Clock)"),
+        "first_detection_latency_ms": "First Trigger Latency (ms)",
+        "scenario_id": "Scenario ID",
+        "account_id": "Account ID",
+    }
+
+
+def alert_columns() -> dict:
+    return {
+        "evaluation_label": "Evaluation Label",
+        "rule_id": "Rule",
+        "rule_name": "Rule Name",
+        "severity": "Severity",
+        "is_first_trigger": "First Trigger",
+        # Explicit so styled tables use it too instead of the Styler text with offset and microseconds.
+        "event_time": local_datetime_column(SIMULATED_TIME_TITLE),
+        "alert_time": local_datetime_column("Alert Time (Real Clock)"),
+        "detection_latency_ms": "Trigger Latency (ms)",
+        "matched_scenario_id": "Matched Scenario ID",
+        "account_id": "Account ID",
+        "transaction_id": "Transaction ID",
+        "alert_id": "Alert ID",
+    }
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading detection performance…")
@@ -143,14 +158,13 @@ load_accounts = cache_rows(queries.fetch_accounts)
 load_timeline = cache_rows(queries.fetch_timeline)
 
 
-def utc_text(value: object) -> str:
-    stamp = pd.Timestamp(value)
-    return (stamp if stamp.tzinfo is None else stamp.tz_convert("UTC")).strftime(TIME_TEXT_FORMAT)
+def local_text(value: object) -> str:
+    return pd.to_datetime(value, utc=True).tz_convert(local_timezone()).strftime(TIME_TEXT_FORMAT)
 
 
-def utc_text_column(values: pd.Series) -> pd.Series:
-    """Format instants for tooltips in UTC; Vega-Lite would otherwise show browser-local time."""
-    return pd.to_datetime(values, utc=True).dt.strftime(TIME_TEXT_FORMAT)
+def local_text_column(values: pd.Series) -> pd.Series:
+    """Format instants for tooltips in the same local time and format as the tables."""
+    return pd.to_datetime(values, utc=True).dt.tz_convert(local_timezone()).dt.strftime(TIME_TEXT_FORMAT)
 
 
 def chart_field(field: str, kind: str, title: str, **options) -> dict:
@@ -575,7 +589,7 @@ def render_scenario_charts(frame: pd.DataFrame) -> None:
     detections = latency.loc[latency["status"].ne("Missed")].dropna(subset=["first_injected_at"])
     render_chart(
         "First Trigger Latency by Injection Time",
-        detections.assign(first_injected_text=utc_text_column(detections["first_injected_at"])),
+        detections.assign(first_injected_text=local_text_column(detections["first_injected_at"])),
         {
             "mark": {"type": "point", "filled": True},
             "encoding": {
@@ -620,7 +634,7 @@ def render_scenarios() -> None:
             .map(styles.p50_text_style, subset=["first_detection_latency_ms"])
             .format(na_rep="")
         )
-        render_review_table(rows, SCENARIO_COLUMNS, "scenarios_review", table)
+        render_review_table(rows, scenario_columns(), "scenarios_review", table)
         render_scenario_charts(frame)
     else:
         st.info("No scenarios match these filters.")
@@ -653,14 +667,14 @@ def render_alerts() -> None:
         load_alerts(rule, labels or queries.REVIEW_ALERT_LABELS, first_only), queries.ROW_LIMIT, "alerts",
     )
     if rows:
-        render_review_table(rows, ALERT_COLUMNS, "alerts_review")
+        render_review_table(rows, alert_columns(), "alerts_review")
     else:
         st.info("No alerts in the review list match these filters.")
 
 
 def render_alert_charts(rule: str | None, labels: tuple[str, ...], first_only: bool, counts: list[dict]) -> None:
     label_column, severity_column = st.columns(2)
-    event_day = chart_field("event_day", "ordinal", "Event Day (Simulated, UTC)")
+    event_day = chart_field("event_day", "ordinal", "Event Day (Simulated, Local Time)")
     label = chart_field("evaluation_label", "nominal", "Evaluation Label")
     label_color = chart_color("evaluation_label", "Evaluation Label", ALERT_LABEL_COLORS)
     rule_field = chart_field("rule_id", "nominal", "Rule", axis={"labelAngle": 0})
@@ -701,7 +715,7 @@ def render_alert_charts(rule: str | None, labels: tuple[str, ...], first_only: b
         (
             st,
             "Alerts by Event Day",
-            load_daily_alert_counts,
+            partial(load_daily_alert_counts, timezone=local_timezone()),
             {
                 "mark": "bar",
                 "encoding": {
@@ -743,7 +757,7 @@ def render_timeline(account_id: str) -> None:
     ]
     columns = {
         "account_txn_seq": "Seq",
-        "event_time": utc_datetime_column(SIMULATED_TIME_TITLE),
+        "event_time": local_datetime_column(SIMULATED_TIME_TITLE),
         "txn_type": "Transaction Type",
         "channel": "Channel",
         "amount": st.column_config.NumberColumn("Amount", format="localized", step=0.01),
@@ -760,10 +774,10 @@ def render_timeline(account_id: str) -> None:
         "is_new_country": "New Country",
         "rule": "Rule",
         "alert_max_severity": "Severity",
-        "first_alert_time": utc_datetime_column("First Alert Time (Real Clock)"),
+        "first_alert_time": local_datetime_column("First Alert Time (Real Clock)"),
         "injected_scenario": "Injected Scenario",
         "scenario_id": "Scenario ID",
-        "injected_at": utc_datetime_column("Injected at (Simulated)"),
+        "injected_at": local_datetime_column("Injected at (Simulated)"),
         "evaluation_labels": "Alert Labels",
         "transaction_id": "Transaction ID",
     }
@@ -781,7 +795,7 @@ def render_timeline_charts(frame: pd.DataFrame) -> None:
     transactions = frame[["account_txn_seq", "event_time", "txn_type", "channel", "amount", "evaluation_labels"]].assign(
         injection=frame["scenario_id"].notna().map({True: "Injected", False: "Normal"}),
         alert=frame["rule"].notna().map({True: "Alert", False: "No alert"}),
-        event_time_text=utc_text_column(frame["event_time"]),
+        event_time_text=local_text_column(frame["event_time"]),
     )
     transactions["amount"] = transactions["amount"].astype(float)
     seq = chart_field("account_txn_seq", "ordinal", "Transaction Sequence", sort="ascending")
@@ -905,7 +919,8 @@ def render_account() -> str | None:
             .map(styles.latency_style, subset=["first_detection_latency_ms"])
             .format(na_rep="")
         )
-        st.dataframe(table, column_order=list(SCENARIO_COLUMNS), column_config=SCENARIO_COLUMNS, hide_index=True)
+        columns = scenario_columns()
+        st.dataframe(table, column_order=list(columns), column_config=columns, hide_index=True)
     else:
         st.info("No injected scenarios match for this account.")
 
@@ -917,9 +932,10 @@ def render_account() -> str | None:
         load_alerts(labels=(label,) if label else (), account_id=account_id), queries.ROW_LIMIT, "alerts",
     )
     if alerts:
+        columns = alert_columns()
         st.dataframe(
             pd.DataFrame(alerts).style.apply(styles.highlight_alerts, axis=None).format(na_rep=""),
-            column_order=list(ALERT_COLUMNS), column_config=ALERT_COLUMNS, hide_index=True,
+            column_order=list(columns), column_config=columns, hide_index=True,
         )
     else:
         st.info("No alerts match for this account.")
@@ -959,7 +975,7 @@ def main() -> None:
         overview_rows = None
     if overview_rows:
         evaluated_at = overview_rows[0]["evaluated_at"]
-        st.caption(f"Evaluated at (real clock) · {utc_text(evaluated_at)}")
+        st.caption(f"Evaluated at (real clock) · {local_text(evaluated_at)}")
 
     apply_url_state()
     # Keep filters when their tab's widgets are absent during a rerun.

@@ -69,7 +69,7 @@ def test_analyst_fetches_bind_filters_and_limits(monkeypatch):
     queries.fetch_scenarios("a-type", False, "Not yet evaluable", account_id)
     queries.fetch_alert_rules()
     queries.fetch_alert_counts("R-002", (), True)
-    queries.fetch_daily_alert_counts("R-002", ("false_positive",), True)
+    queries.fetch_daily_alert_counts("R-002", ("false_positive",), True, "Europe/Istanbul")
     queries.fetch_alert_severity_counts("R-002", ("false_positive",), True)
     queries.fetch_alerts(labels=("scenario_related", "false_positive"), account_id=account_id)
     queries.fetch_accounts(f" {search} ", True, True)
@@ -86,7 +86,8 @@ def test_analyst_fetches_bind_filters_and_limits(monkeypatch):
                                    "Not yet evaluable", "Not yet evaluable", row_limit)),
         call(queries.ALERT_RULES_SQL, (option_limit,)),
         call(queries.ALERT_COUNTS_SQL, ("R-002", "R-002", None, None, True, None, None)),
-        call(queries.DAILY_ALERT_COUNTS_SQL, ("R-002", "R-002", ["false_positive"], ["false_positive"], True, None, None)),
+        call(queries.DAILY_ALERT_COUNTS_SQL, ("Europe/Istanbul", "R-002", "R-002", ["false_positive"], ["false_positive"],
+                                              True, None, None)),
         call(queries.ALERT_SEVERITY_COUNTS_SQL, ("R-002", "R-002", ["false_positive"], ["false_positive"], True, None, None)),
         call(queries.ALERTS_SQL, (None, None, alert_labels, alert_labels, False, account_id, account_id, row_limit)),
         call(queries.ACCOUNTS_SQL, (True, True, search, search, queries.ACCOUNT_LIMIT + 1)),
@@ -325,6 +326,7 @@ def app_without_streamlit(monkeypatch):
     """Load app.py against a stand-in for Streamlit, so these checks also run where Streamlit is not installed."""
     fake_st = MagicMock(name="streamlit")
     fake_st.cache_data.return_value = lambda function: function
+    fake_st.context.timezone = None
     fake_st.columns.side_effect = lambda spec, **_: [fake_st] * (spec if isinstance(spec, int) else len(spec))
     monkeypatch.setitem(sys.modules, "streamlit", fake_st)
     module_spec = importlib.util.spec_from_file_location("scripts.analyst_ui._chart_probe", ANALYST_UI / "app.py")
@@ -356,7 +358,7 @@ def charts_rendered_without_streamlit(monkeypatch) -> list[dict]:
     monkeypatch.setattr(app, "load_alert_severity_counts", lambda *_: [
         {"rule_id": "R-001", "severity": "high", "alert_count": 2},
     ])
-    monkeypatch.setattr(app, "load_daily_alert_counts", lambda *_: [
+    monkeypatch.setattr(app, "load_daily_alert_counts", lambda *_, **__: [
         {"event_day": "2026-01-01", "evaluation_label": "true_positive", "alert_count": 2},
     ])
     app.render_alert_charts(None, (), False, counts)
@@ -380,9 +382,49 @@ def test_chart_padding_and_autosize_are_objects(monkeypatch):
             assert isinstance(spec.get(key, {}), dict), (key, spec.get(key))
 
 
-def test_times_are_shown_in_utc_without_offset_or_microseconds(monkeypatch):
-    app, _ = app_without_streamlit(monkeypatch)
-    istanbul = pd.Timestamp("2026-12-09 15:55:24.124516+03:00")
-    assert app.utc_text(istanbul.to_pydatetime()) == "2026-12-09 12:55:24"
-    assert app.utc_text_column(pd.Series([istanbul, None])).tolist()[0] == "2026-12-09 12:55:24"
-    assert app.DATETIME_FORMAT == "YYYY-MM-DD HH:mm:ss"
+@pytest.mark.parametrize(
+    ("browser_timezone", "expected"),
+    [
+        ("Europe/Istanbul", "2026-01-02 01:30:00"),
+        ("America/New_York", "2026-01-01 17:30:00"),
+        ("UTC", "2026-01-01 22:30:00"),
+        # Missing or unknown browser zones fall back to Europe/Istanbul.
+        (None, "2026-01-02 01:30:00"),
+        ("", "2026-01-02 01:30:00"),
+        ("Not/AZone", "2026-01-02 01:30:00"),
+        ("../UTC", "2026-01-02 01:30:00"),
+    ],
+)
+def test_times_are_shown_in_local_time_without_offset_or_microseconds(monkeypatch, browser_timezone, expected):
+    app, fake_st = app_without_streamlit(monkeypatch)
+    fake_st.context.timezone = browser_timezone
+    instant = pd.Timestamp("2026-01-01T22:30:00.124516Z")
+    assert app.local_text(instant.to_pydatetime()) == expected
+    texts = app.local_text_column(pd.Series([instant, None]))
+    assert texts[0] == expected
+    assert pd.isna(texts[1])
+
+
+def test_datetime_columns_follow_the_browser_timezone_at_run_time(monkeypatch):
+    app, fake_st = app_without_streamlit(monkeypatch)
+    datetime_column = fake_st.column_config.DatetimeColumn
+    for browser_timezone, expected in (("America/New_York", "America/New_York"), (None, "Europe/Istanbul")):
+        fake_st.context.timezone = browser_timezone
+        datetime_column.reset_mock()
+        app.scenario_columns()
+        app.alert_columns()
+        assert datetime_column.call_count == 5
+        for column in datetime_column.call_args_list:
+            assert column.kwargs == {"format": "YYYY-MM-DD HH:mm:ss", "timezone": expected}
+
+
+def test_daily_alert_chart_groups_by_the_browser_timezone(monkeypatch):
+    app, fake_st = app_without_streamlit(monkeypatch)
+    fake_st.context.timezone = "America/New_York"
+    load_daily = MagicMock(return_value=[])
+    monkeypatch.setattr(app, "load_daily_alert_counts", load_daily)
+    monkeypatch.setattr(app, "load_alert_severity_counts", lambda *_: [])
+    app.render_alert_charts("R-001", (), True, [
+        {"rule_id": "R-001", "evaluation_label": "true_positive", "alert_count": 2},
+    ])
+    load_daily.assert_called_once_with("R-001", (), True, timezone="America/New_York")

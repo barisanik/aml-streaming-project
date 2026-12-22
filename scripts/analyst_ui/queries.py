@@ -103,7 +103,7 @@ ALERT_COUNTS_SQL = f"""
 """
 
 DAILY_ALERT_COUNTS_SQL = f"""
-    SELECT (event_time AT TIME ZONE 'UTC')::date AS event_day,
+    SELECT (event_time AT TIME ZONE %s)::date AS event_day,
            evaluation_label, COUNT(*) AS alert_count
     FROM analytics.int_alert_evaluation
 {ALERT_FILTER_PREDICATES}
@@ -295,8 +295,11 @@ def fetch_alert_counts(rule: str | None, labels: tuple[str, ...], first_only: bo
     return _fetch_rows(ALERT_COUNTS_SQL, alert_filter_params(rule, labels, first_only))
 
 
-def fetch_daily_alert_counts(rule: str | None, labels: tuple[str, ...], first_only: bool) -> list[dict]:
-    return _fetch_rows(DAILY_ALERT_COUNTS_SQL, alert_filter_params(rule, labels, first_only))
+def fetch_daily_alert_counts(
+    rule: str | None, labels: tuple[str, ...], first_only: bool, timezone: str
+) -> list[dict]:
+    """Count alerts per calendar day in the given time zone."""
+    return _fetch_rows(DAILY_ALERT_COUNTS_SQL, (timezone, *alert_filter_params(rule, labels, first_only)))
 
 
 def fetch_alert_severity_counts(rule: str | None, labels: tuple[str, ...], first_only: bool) -> list[dict]:
