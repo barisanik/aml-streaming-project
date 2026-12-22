@@ -35,6 +35,7 @@ def profile(account_id, time_since_activity):
         "preferred_merchant_categories": ["grocery"],
         "avg_amount_mu": 5.0,
         "avg_amount_sigma": 0.5,
+        "weekly_txn_frequency": 7.0,
     }
 
 

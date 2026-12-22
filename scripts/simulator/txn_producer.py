@@ -30,6 +30,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import time
+from itertools import accumulate
 
 import numpy as np
 
@@ -152,6 +153,7 @@ visited_countries: dict[str, set[str]] = {
 }
 account_baselines: dict[str, dict] = {}
 account_devices: dict[str, set[str]] = {}
+organic_weights: tuple[list[dict], list[float]] | None = None    # (profiles list, its cumulative weights)
 
 ## SEED
 # Set seed for reproducability.
@@ -670,6 +672,29 @@ def select_scenario(active_scenarios):
     return random.choice(scenario_choices[name]), scenario["scenario_types"][name]
 
 
+def organic_cum_weights():
+    """Return cumulative weekly_txn_frequency weights, rebuilt only when the profiles list is replaced or resized."""
+    global organic_weights
+    if organic_weights is None or organic_weights[0] is not profiles or len(organic_weights[1]) != len(profiles):
+        organic_weights = (profiles, list(accumulate(profile["weekly_txn_frequency"] for profile in profiles)))
+    return organic_weights[1]
+
+
+def choose_organic_profile():
+    """Draw a non-dormant profile in proportion to weekly_txn_frequency. Returns None if no profile is eligible."""
+    if not profiles:
+        return None
+    cum_weights = organic_cum_weights()
+    profile = random.choices(profiles, cum_weights=cum_weights)[0]
+    if profile["account_id"] in dormant_pool:
+        # Redraw only if an eligible profile exists, otherwise the loop would never end.
+        if not any(p["account_id"] not in dormant_pool and p["weekly_txn_frequency"] > 0 for p in profiles):
+            return None
+        while profile["account_id"] in dormant_pool:
+            profile = random.choices(profiles, cum_weights=cum_weights)[0]
+    return profile
+
+
 def produce_next_transaction(current_sim_time, active_scenarios, completed_scenarios, conn, allow_new_scenarios=True) -> None:
     """Emit a due series event, start a scenario, or emit a normal transaction."""
     due_scenario = get_due_scenario(active_scenarios, current_sim_time)
@@ -720,16 +745,9 @@ def produce_next_transaction(current_sim_time, active_scenarios, completed_scena
             active_scenarios.append(scenario_details)
             return
 
-    if not profiles:
+    trx_user = choose_organic_profile()
+    if trx_user is None:
         return
-
-    trx_user = random.choice(profiles)
-    if trx_user["account_id"] in dormant_pool:
-        # Retry from the eligible list only when the initial draw lands on a dormant account.
-        normal_profiles = [profile for profile in profiles if profile["account_id"] not in dormant_pool]
-        if not normal_profiles:
-            return
-        trx_user = random.choice(normal_profiles)
     create_transaction_event(current_sim_time, trx_user, is_poisoned=False, scenario_details=None, conn=conn)
 
 def advance_clock(current_sim_time):

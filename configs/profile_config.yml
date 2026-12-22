@@ -10,7 +10,7 @@
 #
 
 seed: 0
-num_profiles: 5000
+num_profiles: 40000
 
 # Fraction of profiles seeded as dormant (last_activity_at 30-90 days back). Reference point for dormant/recent last_activity_at offsets. 
 # Kept in config; so the same seed always produces byte-identical output regardless of what day the script is run.
